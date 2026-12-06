@@ -3075,12 +3075,60 @@
       return countryChips + cityChip;
     };
 
+    const renderTopIpsDrilldown = (topIps = [], uniqueIpCount = 0, cloudSharePct = 0, sourceTitle = '') => {
+      if (!topIps || topIps.length === 0) return '';
+      const totalLabel = uniqueIpCount > topIps.length
+        ? `Top ${topIps.length} of ${uniqueIpCount} IPs`
+        : `${topIps.length} IP${topIps.length === 1 ? '' : 's'}`;
+      const cloudBadge = cloudSharePct >= 25
+        ? `<span class="plr-cloud-pill" title="Percentage of listening hours from Cloud / Datacenter ISPs (AWS, GCP, OVH, DigitalOcean, etc.)">☁️ ${cloudSharePct}% Cloud/DC</span>`
+        : '';
+      const rowsHtml = topIps.map(ipItem => {
+        const displayLabel = ipItem.friendlyName
+          ? `${ipItem.friendlyName} (${ipItem.ip})`
+          : ipItem.ip;
+        const locPart = ipItem.city ? `${ipItem.city}, ${ipItem.countryCode}` : (ipItem.countryName || ipItem.countryCode || '');
+        const ispText = ipItem.isp ? ipItem.isp : (locPart || 'ISP unresolved');
+        const cloudTag = ipItem.isCloud
+          ? `<span class="plr-cloud-pill" title="Cloud / Datacenter / Hosting ISP">☁️ Cloud/DC</span>`
+          : '';
+        const flagBtn = !ipItem.isBotIp
+          ? `<button type="button" class="plr-flag-bot-btn" data-flag-bot-ip="${escapeHtml(ipItem.ip)}" data-flag-bot-source="${escapeHtml(sourceTitle)}" title="Flag ${escapeHtml(ipItem.ip)} as Bot / Ripper (excludes only this IP)">🚫</button>`
+          : `<span class="plr-ver-pill" style="color:var(--accent-crimson)">🤖 Bot</span>`;
+        return `
+          <div class="plr-ip-row ${ipItem.isCloud ? 'is-cloud' : ''}">
+            <div class="plr-ip-main">
+              ${renderCountryFlag(ipItem.countryCode, ipItem.countryName, 13)}
+              <button type="button" class="plr-ip-link mono" data-inspect-ip="${escapeHtml(ipItem.ip)}" title="Click to open full IP Dossier &amp; session history">${escapeHtml(displayLabel)}</button>
+              ${cloudTag}
+              <span class="plr-ip-isp" title="${escapeHtml(ispText)}${locPart ? ` • ${escapeHtml(locPart)}` : ''}">${escapeHtml(ispText)}</span>
+            </div>
+            <div class="plr-ip-right mono">
+              <span title="${ipItem.sessions} session(s), avg ${formatDurationNoSeconds(ipItem.avgStaySec)}">${ipItem.sessions}× • avg ${formatDurationNoSeconds(ipItem.avgStaySec)}</span>
+              ${flagBtn}
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      return `
+        <details class="plr-ips-details">
+          <summary class="plr-ips-summary">
+            <span>🔍 Inspect ${escapeHtml(totalLabel)} &amp; ISPs ▾</span>
+            <span>${cloudBadge}</span>
+          </summary>
+          <div class="plr-ips-list">${rowsHtml}</div>
+        </details>
+      `;
+    };
+
     if (tab === 'players') {
       const rows = (plrData.players || []).filter(p => matchesQuery([
         p.player, p.channel, p.contextLabel, p.formFactor, p.topDeviceModel, p.topOsDetail,
         ...(p.versions || []),
         ...(p.topCountries || []).map(c => `${c.countryCode} ${c.countryName}`),
         ...(p.topCities || []).map(c => c.city),
+        ...(p.topIps || []).map(i => `${i.ip} ${i.friendlyName} ${i.isp} ${i.city}`),
       ]));
       if (countBadge) countBadge.textContent = `${rows.length} player${rows.length === 1 ? '' : 's'}`;
       if (rows.length === 0) {
@@ -3165,6 +3213,7 @@
               <span>Device: <strong>${escapeHtml(p.topDeviceModel || p.formFactor || 'Unknown')}</strong></span>
               ${dropHtml}
             </div>
+            ${renderTopIpsDrilldown(p.topIps, p.uniqueIpCount, p.cloudSharePct, p.player)}
           </article>
         `;
       }).join('')}</div>`;
@@ -3176,6 +3225,7 @@
         d.deviceModel, d.osDetail, d.os, d.formFactor, d.topPlayer, d.topChannel,
         ...(d.topCountries || []).map(c => `${c.countryCode} ${c.countryName}`),
         ...(d.topCities || []).map(c => c.city),
+        ...(d.topIps || []).map(i => `${i.ip} ${i.friendlyName} ${i.isp} ${i.city}`),
       ]));
       if (countBadge) countBadge.textContent = `${rows.length} device${rows.length === 1 ? '' : 's'} / OS`;
       if (rows.length === 0) {
@@ -3246,6 +3296,7 @@
               <span>Top Player: <strong>${escapeHtml(d.topPlayer || 'Unknown')}</strong></span>
               <span class="mono">${d.sessionsPerListener} sess/human</span>
             </div>
+            ${renderTopIpsDrilldown(d.topIps, d.uniqueIpCount, d.cloudSharePct, `${d.deviceModel} (${d.osDetail})`)}
           </article>
         `;
       }).join('')}</div>`;
@@ -3256,6 +3307,7 @@
     const sigs = (plrData.signatures || []).filter(s => matchesQuery([
       s.rawUa, s.player, s.playerVersion, s.channel, s.contextLabel, s.deviceModel, s.osDetail,
       s.topCountry?.countryCode, s.topCountry?.countryName, s.topCity?.city,
+      ...(s.topIps || []).map(i => `${i.ip} ${i.friendlyName} ${i.isp} ${i.city}`),
     ]));
     if (countBadge) countBadge.textContent = `${sigs.length} signature${sigs.length === 1 ? '' : 's'}`;
     if (sigs.length === 0) {
@@ -3295,6 +3347,7 @@
             <span>${s.uniqueListeners} human${s.uniqueListeners === 1 ? '' : 's'} • ${s.sessions} sess • Hook: <strong style="color:${hookColor}">${s.hookRatePct}%</strong> • Avg: <strong>${formatDurationNoSeconds(s.avgStaySec)}</strong> • Peak: <strong>${escapeHtml(s.preferredWindow || '--')}</strong></span>
             <span style="display:inline-flex;align-items:center;gap:6px">${geoLabel} • Last seen ${formatRelativeTime(s.lastSeen)}</span>
           </div>
+          ${renderTopIpsDrilldown(s.topIps, s.uniqueIpCount, s.cloudSharePct, sigLabel)}
         </article>
       `;
     }).join('')}</div>`;
@@ -6293,8 +6346,44 @@
       });
     }
 
-    // 1-click Exclude as Bot / Restore Bot User-Agent delegation on Players Explorer
+    // 1-click Exclude as Bot / Restore Bot User-Agent / Inspect IP / Flag IP delegation on Players Explorer
     document.getElementById('playersExplorerPanel')?.addEventListener('click', async e => {
+      const inspectBtn = e.target.closest('[data-inspect-ip]');
+      if (inspectBtn) {
+        const ip = inspectBtn.getAttribute('data-inspect-ip');
+        if (ip) openIpInspector(ip);
+        return;
+      }
+
+      const flagIpBtn = e.target.closest('[data-flag-bot-ip]');
+      if (flagIpBtn) {
+        const ip = flagIpBtn.getAttribute('data-flag-bot-ip');
+        const source = flagIpBtn.getAttribute('data-flag-bot-source') || 'Players Explorer';
+        if (!ip) return;
+        flagIpBtn.disabled = true;
+        try {
+          const res = await fetch(`/api/ip/${encodeURIComponent(ip)}/bot`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              isBot: true,
+              reason: `Flagged as Bot from Players IP/ISP drilldown (${source})`,
+            }),
+          });
+          const data = await res.json();
+          if (data.ok) {
+            showToast(`🤖 Flagged IP ${ip} as Bot / Ripper`);
+            await fetchDashboard();
+          } else {
+            flagIpBtn.disabled = false;
+          }
+        } catch (err) {
+          console.error('Failed to flag IP as bot:', err);
+          flagIpBtn.disabled = false;
+        }
+        return;
+      }
+
       const excludeBtn = e.target.closest('[data-exclude-bot-pattern]');
       if (excludeBtn) {
         const pattern = excludeBtn.getAttribute('data-exclude-bot-pattern');

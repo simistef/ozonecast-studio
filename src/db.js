@@ -5697,12 +5697,23 @@ function getPlayerGranularIntelligence(rangeMinutes = 10080, sourceMode = 'live'
       return !low.startsWith('/') && !ignoredSet.has(low);
     };
 
+    const isCloudIsp = (ispRaw, asOrgRaw) => {
+      const text = `${ispRaw || ''} ${asOrgRaw || ''}`.toLowerCase();
+      if (!text.trim()) return false;
+      if (text.includes('google fiber')) return false;
+      return /\b(amazon|aws|digitalocean|hetzner|ovh|ovhcloud|microsoft|azure|oracle|linode|akamai|vultr|choopa|alibaba|aliyun|tencent|m247|datacamp|leaseweb|contabo|scaleway|cloudflare|fastly|rackspace|softlayer|equinix|hosting|datacenter|data center|vps|cloud|server|colocation|colo|cdn77|gcore|vultr|kamatera|upcloud|ionos|1&1|strato|netcup|fly\.io|render|heroku|linode)\b/i.test(text)
+        || (text.includes('google') && (text.includes('cloud') || text.includes('llc')));
+    };
+
     const customBotRules = getBotUserAgents();
     const botIpsSet = getBotIpsSet();
     const sessions = db.prepare(`
       SELECT
         ${LISTENER_IDENTITY_SQL} as identity_key,
         ls.ip,
+        COALESCE(ia.friendly_name, '') AS friendly_name,
+        COALESCE(igc.isp, '') AS isp,
+        COALESCE(igc.as_org, '') AS as_org,
         ls.user_agent,
         ls.category,
         ls.country_code,
@@ -5715,6 +5726,7 @@ function getPlayerGranularIntelligence(rangeMinutes = 10080, sourceMode = 'live'
         ls.last_track
       FROM listener_sessions ls
       LEFT JOIN ip_aliases ia ON ls.ip = ia.ip
+      LEFT JOIN ip_geo_cache igc ON ls.ip = igc.ip
       WHERE ls.source_mode = ?
         AND (? = 0 OR ls.last_seen >= ?)
         AND ls.ip NOT IN (${ADMIN_IP_SUBQUERY})
@@ -5741,11 +5753,13 @@ function getPlayerGranularIntelligence(rangeMinutes = 10080, sourceMode = 'live'
       hookedSessions: 0,
       bouncedSessions: 0,
       totalSec: 0,
+      cloudSec: 0,
       durations: [],
       hourlyMinutes: new Array(24).fill(0),
       daypartMinutes: { morning: 0, midday: 0, evening: 0, lateNight: 0 },
       countries: new Map(), // cc -> { countryCode, countryName, sec }
       cities: new Map(), // key -> { city, countryCode, sec }
+      ipStats: new Map(), // ip -> { ip, friendlyName, isp, isCloud, countryCode, countryName, city, sessions, totalSec, lastSeen, isBotIp }
       players: new Map(), // player -> sec
       channels: new Map(), // channel -> sec
       versions: new Map(), // ver -> count
@@ -5804,6 +5818,37 @@ function getPlayerGranularIntelligence(rangeMinutes = 10080, sourceMode = 'live'
       else bucket.bouncedSessions++;
       if ((Number(s.last_seen) || 0) > bucket.lastSeen) {
         bucket.lastSeen = Number(s.last_seen) || 0;
+      }
+
+      const ispLabel = (s.isp || s.as_org || '').trim();
+      const cloudFlag = isCloudIsp(s.isp, s.as_org);
+      if (cloudFlag) bucket.cloudSec += durSec;
+
+      if (s.ip) {
+        if (!bucket.ipStats.has(s.ip)) {
+          bucket.ipStats.set(s.ip, {
+            ip: s.ip,
+            friendlyName: (s.friendly_name || '').trim(),
+            isp: ispLabel,
+            isCloud: cloudFlag,
+            countryCode: cc,
+            countryName: cn,
+            city: cleanCity,
+            sessions: 0,
+            totalSec: 0,
+            lastSeen: 0,
+            isBotIp: botIpsSet.has(s.ip),
+          });
+        }
+        const ipEntry = bucket.ipStats.get(s.ip);
+        ipEntry.sessions++;
+        ipEntry.totalSec += durSec;
+        if ((Number(s.last_seen) || 0) > ipEntry.lastSeen) ipEntry.lastSeen = Number(s.last_seen) || 0;
+        if (!ipEntry.isp && ispLabel) {
+          ipEntry.isp = ispLabel;
+          ipEntry.isCloud = cloudFlag;
+        }
+        if (!ipEntry.city && cleanCity) ipEntry.city = cleanCity;
       }
 
       distributeSessionHours(bucket, startTs, durSec);
@@ -6000,6 +6045,26 @@ function getPlayerGranularIntelligence(rangeMinutes = 10080, sourceMode = 'live'
         .map(d => ({ track: d.track, drops: d.identities.size }))
         .sort((a, c) => c.drops - a.drops)[0] || null;
 
+      const topIps = Array.from(b.ipStats.values())
+        .sort((a, c) => c.totalSec - a.totalSec || c.sessions - a.sessions)
+        .slice(0, 6)
+        .map(entry => ({
+          ip: entry.ip,
+          friendlyName: entry.friendlyName,
+          isp: entry.isp,
+          isCloud: entry.isCloud,
+          countryCode: entry.countryCode,
+          countryName: entry.countryName,
+          city: entry.city,
+          sessions: entry.sessions,
+          totalSec: entry.totalSec,
+          avgStaySec: entry.sessions > 0 ? Math.round(entry.totalSec / entry.sessions) : 0,
+          tlhHours: Number((entry.totalSec / 3600).toFixed(1)),
+          lastSeen: entry.lastSeen,
+          isBotIp: entry.isBotIp,
+        }));
+      const cloudSharePct = b.totalSec > 0 ? Math.round((b.cloudSec / b.totalSec) * 100) : 0;
+
       return {
         uniqueListeners,
         sessions: b.sessions,
@@ -6019,6 +6084,9 @@ function getPlayerGranularIntelligence(rangeMinutes = 10080, sourceMode = 'live'
         topCities,
         topPlayers,
         topDropTrack,
+        topIps,
+        uniqueIpCount: b.ipStats.size,
+        cloudSharePct,
       };
     };
 
@@ -6142,6 +6210,9 @@ function getPlayerGranularIntelligence(rangeMinutes = 10080, sourceMode = 'live'
           preferredWindow: s.preferredWindow,
           topCountry: s.topCountries[0] || null,
           topCity: s.topCities[0] || null,
+          topIps: s.topIps,
+          uniqueIpCount: s.uniqueIpCount,
+          cloudSharePct: s.cloudSharePct,
           lastSeen: b.lastSeen,
         };
       });
