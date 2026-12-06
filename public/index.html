@@ -1073,57 +1073,199 @@
 
       </div>
 
-      <!-- VIEW 6: Players & User-Agents -->
+      <!-- VIEW 6: Players & User-Agents — Granular Where & How They Listen Hub -->
       <div class="nav-view" data-view="players">
-    <!-- Row 3: RadioToolbox / StatCast User-Agent & Platform Telemetry -->
-    <section class="row-tri" aria-label="User-Agent and device telemetry">
-      <div class="panel">
-        <div class="panel-header">
-          <div class="panel-title-group">
-            <h2>
-              <span>Players &amp; Audio Clients</span>
-              <span id="playersTimeScopeBadge" class="time-bound-badge live">Live Now</span>
-            </h2>
-            <div class="panel-subtitle" id="playersSubtitle">Parsed from Icecast User-Agent headers (Live active connections)</div>
+        <!-- Granular Players Scope Bar -->
+        <div class="ov-command-bar">
+          <div class="ov-command-bar-left">
+            <span id="playersIntelScopeBadge" class="time-bound-badge time-7d">📅 Past 7d Player Telemetry</span>
+            <span class="ov-command-note">Human listeners only • Re-decoded from raw User-Agent headers • Tagged IPs merged</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <div class="segmented-tabs" id="playersIntelScopeTabs" role="tablist" aria-label="Player intelligence window">
+              <button type="button" class="seg-btn" data-plr-range="1440">Past 24h</button>
+              <button type="button" class="seg-btn active" data-plr-range="10080">Past 7d</button>
+              <button type="button" class="seg-btn" data-plr-range="0">All-Time</button>
+            </div>
           </div>
         </div>
-        <div class="panel-body">
-          <div id="playersDistList" class="dist-list"></div>
-        </div>
-      </div>
 
-      <div class="panel">
-        <div class="panel-header">
-          <div class="panel-title-group">
-            <h2>
-              <span>Client Categories</span>
-              <span id="categoriesTimeScopeBadge" class="time-bound-badge live">Live Now</span>
-            </h2>
-            <div class="panel-subtitle" id="categoriesSubtitle">Web Browser vs Native Player vs Smart Speaker (Live active connections)</div>
+        <!-- 4 Granular Player Decision KPI Cards -->
+        <section id="playersDecisionKpiGrid" class="kpi-grid ov-decision-kpi-grid" aria-label="Player and device decision metrics">
+          <article class="kpi-card ov-kpi-card" title="Total Listening Hours split across Mobile, Desktop, and Smart Speakers / Hi-Fi">
+            <div class="kpi-header">
+              <span>📱 DEVICE FORM-FACTOR TLH</span>
+              <span id="plrFormBadge" class="kpi-subtag cyan">0 clients</span>
+            </div>
+            <div class="kpi-value-row">
+              <div id="plrFormVal" class="kpi-number mono" style="font-size:20px">0% / 0% / 0%</div>
+              <div id="plrFormDeltaTag" class="kpi-subtag">0h TLH</div>
+            </div>
+            <div>
+              <div class="plr-tri-bar" id="plrFormSplitBar" title="Mobile (amber) • Desktop (cyan) • Smart Speaker / Hi-Fi (emerald)">
+                <div id="plrBarMobile" class="plr-bar-mobile" style="width:0%"></div>
+                <div id="plrBarDesktop" class="plr-bar-desktop" style="width:0%"></div>
+                <div id="plrBarSpeaker" class="plr-bar-speaker" style="width:0%"></div>
+              </div>
+              <div class="kpi-footer" style="margin-top:6px">
+                <span id="plrFormFooterLeft">Mob: <strong class="mono">0h</strong> • Desk: <strong class="mono">0h</strong></span>
+                <span id="plrFormFooterRight">Hi-Fi: <strong class="mono">0h</strong></span>
+              </div>
+            </div>
+          </article>
+
+          <article class="kpi-card ov-kpi-card" title="Player or app with the strongest combination of ≥5m hook rate and average listening stay">
+            <div class="kpi-header">
+              <span>🏆 STICKIEST PLAYER</span>
+              <span id="plrStickiestBadge" class="kpi-subtag emerald">0% hooked</span>
+            </div>
+            <div class="kpi-value-row">
+              <div id="plrStickiestVal" class="kpi-number org-kpi-market-val">--</div>
+            </div>
+            <div class="kpi-footer">
+              <span id="plrStickiestFooterLeft">Avg stay: <strong class="mono">0m</strong></span>
+              <span id="plrStickiestFooterRight">Channel: <strong class="mono">--</strong></span>
+            </div>
+          </article>
+
+          <article class="kpi-card ov-kpi-card" title="Client with the highest <5m bounce rate — spot lock-screen kills, broken web players, or flaky apps">
+            <div class="kpi-header">
+              <span>⚠️ HIGHEST-BOUNCE CLIENT</span>
+              <span id="plrBounceBadge" class="kpi-subtag warning">0% bounce</span>
+            </div>
+            <div class="kpi-value-row">
+              <div id="plrBounceVal" class="kpi-number org-kpi-market-val">--</div>
+            </div>
+            <div class="kpi-footer">
+              <span id="plrBounceFooter" style="white-space:normal;line-height:1.35">No high-bounce client detected</span>
+            </div>
+          </article>
+
+          <article class="kpi-card ov-kpi-card" title="Radio Directory / Aggregator Apps vs. Direct Web &amp; Native Streamers">
+            <div class="kpi-header">
+              <span>📡 DIRECTORIES VS. DIRECT</span>
+              <span id="plrChannelBadge" class="kpi-subtag cyan">0 signatures</span>
+            </div>
+            <div class="kpi-value-row">
+              <div id="plrChannelVal" class="kpi-number mono" style="font-size:21px">0% / 0%</div>
+            </div>
+            <div class="kpi-footer">
+              <span id="plrChannelFooterLeft">Dir: <strong class="mono">0h</strong> • Web: <strong class="mono">0h</strong></span>
+              <span id="plrChannelFooterRight">Top dir: <strong class="mono">--</strong></span>
+            </div>
+          </article>
+        </section>
+
+        <!-- Actionable Player & Distribution Brief -->
+        <section class="panel" id="playersBriefPanel" aria-label="Actionable player and distribution insights">
+          <div class="panel-header">
+            <div class="panel-title-group">
+              <h2>
+                <span>Actionable Player &amp; Distribution Brief</span>
+                <span class="time-bound-badge alltime">How They Listen</span>
+              </h2>
+              <div class="panel-subtitle">Mobile lock-screen drop alerts, reconnect stability issues, smart-speaker marathon segments &amp; directory reach</div>
+            </div>
           </div>
-        </div>
-        <div class="panel-body">
-          <div id="categoriesDistList" class="dist-list"></div>
-        </div>
-      </div>
-
-      <div class="panel">
-        <div class="panel-header">
-          <div class="panel-title-group">
-            <h2>
-              <span>Operating Systems &amp; Devices</span>
-              <span id="platformsTimeScopeBadge" class="time-bound-badge live">Live Now</span>
-            </h2>
-            <div class="panel-subtitle" id="platformsSubtitle">Desktop, Mobile, and Embedded Hardware (Live active connections)</div>
+          <div class="panel-body">
+            <div id="playersBriefList" class="ov-brief-list"></div>
           </div>
-        </div>
-        <div class="panel-body">
-          <div id="platformsDistList" class="dist-list"></div>
-        </div>
-      </div>
-    </section>
+        </section>
 
+        <!-- How & Where They Listen — Listening Contexts & Access Channels -->
+        <section class="panel" id="playersContextPanel" aria-label="Listening contexts and environments">
+          <div class="panel-header">
+            <div class="panel-title-group">
+              <h2>
+                <span>How &amp; Where They Listen — Listening Contexts</span>
+                <span id="playersContextScopeBadge" class="time-bound-badge time-7d">Past 7d</span>
+              </h2>
+              <div class="panel-subtitle">Breaks down mobile apps vs. phone browsers vs. work desks vs. home speakers, with peak hours &amp; top countries per context</div>
+            </div>
+          </div>
+          <div class="panel-body" style="display:flex;flex-direction:column;gap:12px">
+            <div id="playersChannelStrip" class="plr-channel-strip"></div>
+            <div id="playersContextGrid" class="plr-context-grid"></div>
+          </div>
+        </section>
 
+        <!-- Granular Player, Device/OS & Raw User-Agent Explorer -->
+        <section class="panel" id="playersExplorerPanel" aria-label="Granular player, device and raw User-Agent explorer">
+          <div class="panel-header">
+            <div class="panel-title-group">
+              <h2>
+                <span>Granular Player, Device &amp; User-Agent Explorer</span>
+                <span id="playersExplorerCountBadge" class="mount-tag">0 items</span>
+              </h2>
+              <div class="panel-subtitle">Inspect every app, version, phone hardware model, OS build, reconnect stability, peak clock, geography &amp; exact raw User-Agent string</div>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <input
+                type="search"
+                id="playersExplorerSearch"
+                class="search-input plr-search-input"
+                placeholder="Filter player, phone model, OS, country, UA..."
+                aria-label="Filter players, devices, or raw User-Agent signatures"
+              />
+              <div class="segmented-tabs" id="playersExplorerTabs" role="tablist" aria-label="Player explorer view">
+                <button type="button" class="seg-btn active" data-plr-tab="players">Players &amp; Apps</button>
+                <button type="button" class="seg-btn" data-plr-tab="devices">Devices &amp; OS</button>
+                <button type="button" class="seg-btn" data-plr-tab="signatures">Raw User-Agents</button>
+              </div>
+            </div>
+          </div>
+          <div class="panel-body">
+            <div id="playersExplorerContent"></div>
+          </div>
+        </section>
+
+        <!-- Live / Global Scope Distribution Summary (Players, Categories, OS) -->
+        <section class="row-tri" aria-label="User-Agent and device telemetry">
+          <div class="panel">
+            <div class="panel-header">
+              <div class="panel-title-group">
+                <h2>
+                  <span>Players &amp; Audio Clients</span>
+                  <span id="playersTimeScopeBadge" class="time-bound-badge live">Live Now</span>
+                </h2>
+                <div class="panel-subtitle" id="playersSubtitle">Parsed from Icecast User-Agent headers (Live active connections)</div>
+              </div>
+            </div>
+            <div class="panel-body">
+              <div id="playersDistList" class="dist-list"></div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <div class="panel-title-group">
+                <h2>
+                  <span>Client Categories</span>
+                  <span id="categoriesTimeScopeBadge" class="time-bound-badge live">Live Now</span>
+                </h2>
+                <div class="panel-subtitle" id="categoriesSubtitle">Web Browser vs Native Player vs Smart Speaker (Live active connections)</div>
+              </div>
+            </div>
+            <div class="panel-body">
+              <div id="categoriesDistList" class="dist-list"></div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <div class="panel-title-group">
+                <h2>
+                  <span>Operating Systems &amp; Devices</span>
+                  <span id="platformsTimeScopeBadge" class="time-bound-badge live">Live Now</span>
+                </h2>
+                <div class="panel-subtitle" id="platformsSubtitle">Desktop, Mobile, and Embedded Hardware (Live active connections)</div>
+              </div>
+            </div>
+            <div class="panel-body">
+              <div id="platformsDistList" class="dist-list"></div>
+            </div>
+          </div>
+        </section>
       </div>
 
       <!-- VIEW 7: Bots & Probes -->

@@ -20,6 +20,15 @@
     return [0, 1440, 10080].includes(saved) ? saved : 10080;
   })();
   let originMatrixMode = localStorage.getItem('ozonecast_origin_matrix_mode') === 'cities' ? 'cities' : 'countries';
+  let playersIntelRange = (() => {
+    const saved = parseInt(localStorage.getItem('ozonecast_players_intel_range') || '10080', 10);
+    return [0, 1440, 10080].includes(saved) ? saved : 10080;
+  })();
+  let playersExplorerTab = (() => {
+    const saved = localStorage.getItem('ozonecast_players_tab') || 'players';
+    return ['players', 'devices', 'signatures'].includes(saved) ? saved : 'players';
+  })();
+  let playersSearchQuery = '';
   let tableSearchQuery = '';
   let tableCategoryFilter = 'ALL';
   let tableBadgeFilter = 'ALL';
@@ -399,7 +408,7 @@
     try {
       const habitRangeMinutes = getHabitRangeMinutes(habitScopeMode);
       const res = await fetch(
-        `/api/dashboard?rangeMinutes=${selectedRangeMinutes}&returningSortBy=${encodeURIComponent(returningSortMode)}&habitRangeMinutes=${habitRangeMinutes}&habitSortBy=${encodeURIComponent(habitSortMode)}&overviewRangeMinutes=${overviewRotationRange}&originRangeMinutes=${originRotationRange}`
+        `/api/dashboard?rangeMinutes=${selectedRangeMinutes}&returningSortBy=${encodeURIComponent(returningSortMode)}&habitRangeMinutes=${habitRangeMinutes}&habitSortBy=${encodeURIComponent(habitSortMode)}&overviewRangeMinutes=${overviewRotationRange}&originRangeMinutes=${originRotationRange}&playersRangeMinutes=${playersIntelRange}`
       );
       if (!res.ok) {
         console.warn(`Dashboard telemetry HTTP ${res.status}`);
@@ -884,6 +893,9 @@
     }
     if (dashboardState.originRotation) {
       renderOriginRotationIntelligence(dashboardState.originRotation);
+    }
+    if (dashboardState.playerIntelligence) {
+      renderPlayerGranularIntelligence(dashboardState.playerIntelligence);
     }
     renderRetentionAndEvents(activeBreakdowns.durationBuckets, recentEvents);
 
@@ -2999,6 +3011,466 @@
       }
     } catch (err) {
       console.error('Error fetching origin rotation intelligence:', err);
+    }
+  }
+
+  function renderPlayersExplorer(plrData) {
+    const contentEl = document.getElementById('playersExplorerContent');
+    const countBadge = document.getElementById('playersExplorerCountBadge');
+    if (!contentEl || !plrData) return;
+
+    const q = (playersSearchQuery || '').trim().toLowerCase();
+    const tab = playersExplorerTab || 'players';
+
+    document.querySelectorAll('#playersExplorerTabs .seg-btn').forEach(btn => {
+      btn.classList.toggle('active', btn.getAttribute('data-plr-tab') === tab);
+    });
+
+    const matchesQuery = (fields) => {
+      if (!q) return true;
+      return fields.some(f => String(f || '').toLowerCase().includes(q));
+    };
+
+    const renderCountryChips = (countries, cities = []) => {
+      if (!countries || countries.length === 0) {
+        return `<span class="plr-geo-chip">🌍 Geo pending</span>`;
+      }
+      const countryChips = countries.map(c =>
+        `<span class="plr-geo-chip" title="${escapeHtml(c.countryName)} (${c.sharePct}% of this client's TLH)">${renderCountryFlag(c.countryCode, c.countryName, 14)} ${escapeHtml(c.countryCode)} <strong class="mono">${c.sharePct}%</strong></span>`
+      ).join('');
+      const cityChip = cities && cities.length > 0
+        ? `<span class="plr-geo-chip" title="Top cities">📍 ${escapeHtml(cities.map(c => c.city).join(', '))}</span>`
+        : '';
+      return countryChips + cityChip;
+    };
+
+    if (tab === 'players') {
+      const rows = (plrData.players || []).filter(p => matchesQuery([
+        p.player, p.channel, p.contextLabel, p.formFactor, p.topDeviceModel, p.topOsDetail,
+        ...(p.versions || []),
+        ...(p.topCountries || []).map(c => `${c.countryCode} ${c.countryName}`),
+        ...(p.topCities || []).map(c => c.city),
+      ]));
+      if (countBadge) countBadge.textContent = `${rows.length} player${rows.length === 1 ? '' : 's'}`;
+      if (rows.length === 0) {
+        contentEl.innerHTML = `<div style="color:var(--text-muted);font-size:12.5px;padding:12px 4px">No players match your filter in this window.</div>`;
+        return;
+      }
+
+      contentEl.innerHTML = `<div class="org-market-grid">${rows.map((p, idx) => {
+        const tone = p.healthTag?.tone || 'cyan';
+        const tagLabel = p.healthTag?.label || '📻 Steady Client';
+        const hookColor = p.hookRatePct >= 65
+          ? 'var(--accent-emerald)'
+          : (p.hookRatePct >= 45 ? 'var(--accent-amber)' : 'var(--accent-crimson)');
+        const bounceColor = p.bounceRatePct >= 45
+          ? 'var(--accent-crimson)'
+          : (p.bounceRatePct >= 28 ? 'var(--accent-amber)' : 'var(--accent-emerald)');
+        const verPills = (p.versions || []).length > 0
+          ? p.versions.map(v => `<span class="plr-ver-pill mono">v${escapeHtml(v)}</span>`).join('')
+          : '';
+        const dropHtml = p.topDropTrack && p.topDropTrack.track
+          ? `<span class="org-market-drop" title="Top exit track on ${escapeHtml(p.player)}: ${escapeHtml(p.topDropTrack.track)}">📉 <span class="org-market-drop-title">${escapeHtml(p.topDropTrack.track)}</span></span>`
+          : `<span style="color:var(--accent-emerald)">✓ No drop tracks</span>`;
+
+        return `
+          <article class="org-market-card tone-${escapeHtml(tone)}">
+            <div class="org-market-head">
+              <div class="org-market-id">
+                <span class="org-market-rank mono">#${idx + 1}</span>
+                <div class="org-market-titles">
+                  <div class="org-market-name">
+                    <span>${escapeHtml(p.player)}</span>
+                    <span class="plr-channel-badge">${escapeHtml(p.channel || '')}</span>
+                    ${verPills}
+                  </div>
+                  <div class="org-market-sub mono">
+                    ${p.uniqueListeners} human${p.uniqueListeners === 1 ? '' : 's'} • ${p.sessions} sess (${p.sessionsPerListener}/human) • ${p.returnRatePct}% return
+                  </div>
+                </div>
+              </div>
+              <span class="org-market-tag tone-${escapeHtml(tone)}">${escapeHtml(tagLabel)}</span>
+            </div>
+
+            <div class="org-market-metrics mono">
+              <div>
+                <div class="org-market-metric-label">TLH Share</div>
+                <div class="org-market-metric-val">${p.tlhHours}h <span style="font-size:10px;color:var(--text-muted)">(${p.tlhSharePct}%)</span></div>
+              </div>
+              <div>
+                <div class="org-market-metric-label">Hook ≥5m</div>
+                <div class="org-market-metric-val" style="color:${hookColor}">${p.hookRatePct}%</div>
+              </div>
+              <div>
+                <div class="org-market-metric-label">Bounce</div>
+                <div class="org-market-metric-val" style="color:${bounceColor}">${p.bounceRatePct}%</div>
+              </div>
+              <div>
+                <div class="org-market-metric-label">Avg / Med</div>
+                <div class="org-market-metric-val">${formatDurationNoSeconds(p.avgStaySec)} <span style="font-size:10px;color:var(--text-muted)">/ ${formatDurationNoSeconds(p.medianStaySec)}</span></div>
+              </div>
+            </div>
+
+            <div class="plr-geo-chips">
+              ${renderCountryChips(p.topCountries, p.topCities)}
+              ${p.topOsDetail ? `<span class="plr-geo-chip">⚙️ ${escapeHtml(p.topOsDetail)}</span>` : ''}
+            </div>
+
+            <div class="org-market-spark-row">
+              <div class="org-market-spark-head mono">
+                <span>${escapeHtml(p.primaryDaypartEmoji || '🕒')} Peak: <strong>${escapeHtml(p.preferredWindow || '--')}</strong> (${escapeHtml(p.primaryDaypart || '')})</span>
+                <span>${escapeHtml(p.contextLabel || '')}</span>
+              </div>
+              <div class="habit-spark-24h">${renderHabitSpark24h(p.hourlyMinutes || [], false)}</div>
+            </div>
+
+            <div class="org-market-foot">
+              <span>Device: <strong>${escapeHtml(p.topDeviceModel || p.formFactor || 'Unknown')}</strong></span>
+              ${dropHtml}
+            </div>
+          </article>
+        `;
+      }).join('')}</div>`;
+      return;
+    }
+
+    if (tab === 'devices') {
+      const rows = (plrData.devices || []).filter(d => matchesQuery([
+        d.deviceModel, d.osDetail, d.os, d.formFactor, d.topPlayer, d.topChannel,
+        ...(d.topCountries || []).map(c => `${c.countryCode} ${c.countryName}`),
+        ...(d.topCities || []).map(c => c.city),
+      ]));
+      if (countBadge) countBadge.textContent = `${rows.length} device${rows.length === 1 ? '' : 's'} / OS`;
+      if (rows.length === 0) {
+        contentEl.innerHTML = `<div style="color:var(--text-muted);font-size:12.5px;padding:12px 4px">No devices or OS builds match your filter.</div>`;
+        return;
+      }
+
+      contentEl.innerHTML = `<div class="org-market-grid">${rows.map((d, idx) => {
+        const tone = d.formFactor === 'Smart Speaker / TV'
+          ? 'emerald'
+          : (d.formFactor === 'Mobile' ? 'amber' : 'cyan');
+        const hookColor = d.hookRatePct >= 65
+          ? 'var(--accent-emerald)'
+          : (d.hookRatePct >= 45 ? 'var(--accent-amber)' : 'var(--accent-crimson)');
+        const bounceColor = d.bounceRatePct >= 45
+          ? 'var(--accent-crimson)'
+          : (d.bounceRatePct >= 28 ? 'var(--accent-amber)' : 'var(--accent-emerald)');
+        return `
+          <article class="org-market-card tone-${tone}">
+            <div class="org-market-head">
+              <div class="org-market-id">
+                <span class="org-market-rank mono">#${idx + 1}</span>
+                <div class="org-market-titles">
+                  <div class="org-market-name">
+                    <span>${escapeHtml(d.deviceModel)}</span>
+                    <span class="plr-ver-pill mono">${escapeHtml(d.osDetail)}</span>
+                  </div>
+                  <div class="org-market-sub mono">
+                    ${d.uniqueListeners} human${d.uniqueListeners === 1 ? '' : 's'} • ${d.sessions} sess • ${d.returnRatePct}% return
+                  </div>
+                </div>
+              </div>
+              <span class="org-market-tag tone-${tone}">${escapeHtml(d.formFactor || 'Device')}</span>
+            </div>
+
+            <div class="org-market-metrics mono">
+              <div>
+                <div class="org-market-metric-label">TLH Share</div>
+                <div class="org-market-metric-val">${d.tlhHours}h <span style="font-size:10px;color:var(--text-muted)">(${d.tlhSharePct}%)</span></div>
+              </div>
+              <div>
+                <div class="org-market-metric-label">Hook ≥5m</div>
+                <div class="org-market-metric-val" style="color:${hookColor}">${d.hookRatePct}%</div>
+              </div>
+              <div>
+                <div class="org-market-metric-label">Bounce</div>
+                <div class="org-market-metric-val" style="color:${bounceColor}">${d.bounceRatePct}%</div>
+              </div>
+              <div>
+                <div class="org-market-metric-label">Avg Stay</div>
+                <div class="org-market-metric-val">${formatDurationNoSeconds(d.avgStaySec)}</div>
+              </div>
+            </div>
+
+            <div class="plr-geo-chips">
+              ${renderCountryChips(d.topCountries, d.topCities)}
+            </div>
+
+            <div class="org-market-spark-row">
+              <div class="org-market-spark-head mono">
+                <span>${escapeHtml(d.primaryDaypartEmoji || '🕒')} Peak: <strong>${escapeHtml(d.preferredWindow || '--')}</strong></span>
+                <span>Channel: <strong>${escapeHtml(d.topChannel || '')}</strong></span>
+              </div>
+              <div class="habit-spark-24h">${renderHabitSpark24h(d.hourlyMinutes || [], false)}</div>
+            </div>
+
+            <div class="org-market-foot">
+              <span>Top Player: <strong>${escapeHtml(d.topPlayer || 'Unknown')}</strong></span>
+              <span class="mono">${d.sessionsPerListener} sess/human</span>
+            </div>
+          </article>
+        `;
+      }).join('')}</div>`;
+      return;
+    }
+
+    // Tab 3: Raw User-Agent Signatures Inspector
+    const sigs = (plrData.signatures || []).filter(s => matchesQuery([
+      s.rawUa, s.player, s.playerVersion, s.channel, s.contextLabel, s.deviceModel, s.osDetail,
+      s.topCountry?.countryCode, s.topCountry?.countryName, s.topCity?.city,
+    ]));
+    if (countBadge) countBadge.textContent = `${sigs.length} signature${sigs.length === 1 ? '' : 's'}`;
+    if (sigs.length === 0) {
+      contentEl.innerHTML = `<div style="color:var(--text-muted);font-size:12.5px;padding:12px 4px">No raw User-Agent signatures match your filter.</div>`;
+      return;
+    }
+
+    contentEl.innerHTML = `<div class="plr-sig-list">${sigs.map((s, idx) => {
+      const geoLabel = s.topCountry
+        ? `${renderCountryFlag(s.topCountry.countryCode, s.topCountry.countryName, 14)} ${escapeHtml(s.topCity ? `${s.topCity.city}, ${s.topCountry.countryCode}` : s.topCountry.countryName)}`
+        : '🌍 Unknown';
+      const hookColor = s.hookRatePct >= 65
+        ? 'var(--accent-emerald)'
+        : (s.hookRatePct >= 45 ? 'var(--accent-amber)' : 'var(--accent-crimson)');
+      return `
+        <article class="plr-sig-row">
+          <div class="plr-sig-top">
+            <div class="plr-sig-tags">
+              <span class="org-market-rank mono">#${idx + 1}</span>
+              <strong style="font-size:12.5px;color:var(--text-primary)">${escapeHtml(s.player)}</strong>
+              ${s.playerVersion ? `<span class="plr-ver-pill mono">v${escapeHtml(s.playerVersion)}</span>` : ''}
+              <span class="plr-channel-badge">${escapeHtml(s.channel)}</span>
+              <span class="plr-ver-pill">${escapeHtml(s.deviceModel)}</span>
+              <span class="plr-ver-pill mono">${escapeHtml(s.osDetail)}</span>
+            </div>
+            <div class="mono" style="font-size:11.5px;font-weight:700;color:var(--text-primary)">
+              ${s.tlhHours}h (${s.tlhSharePct}%)
+            </div>
+          </div>
+          <div class="plr-sig-raw mono">${escapeHtml(s.rawUa)}</div>
+          <div class="plr-sig-meta mono">
+            <span>${s.uniqueListeners} human${s.uniqueListeners === 1 ? '' : 's'} • ${s.sessions} sess • Hook: <strong style="color:${hookColor}">${s.hookRatePct}%</strong> • Avg: <strong>${formatDurationNoSeconds(s.avgStaySec)}</strong> • Peak: <strong>${escapeHtml(s.preferredWindow || '--')}</strong></span>
+            <span style="display:inline-flex;align-items:center;gap:6px">${geoLabel} • Last seen ${formatRelativeTime(s.lastSeen)}</span>
+          </div>
+        </article>
+      `;
+    }).join('')}</div>`;
+  }
+
+  function renderPlayerGranularIntelligence(plrData) {
+    if (!plrData) return;
+    const k = plrData.kpis || {};
+    const recs = plrData.recommendations || [];
+    const contexts = plrData.contexts || [];
+    const channels = plrData.channels || [];
+    const rangeVal = plrData.rangeMinutes !== undefined ? Number(plrData.rangeMinutes) : playersIntelRange;
+
+    // Sync scope tabs & badges
+    document.querySelectorAll('#playersIntelScopeTabs .seg-btn').forEach(btn => {
+      btn.classList.toggle('active', Number(btn.getAttribute('data-plr-range')) === rangeVal);
+    });
+    const scopeMeta = rangeVal === 0
+      ? { badge: '🏆 All-Time Player Telemetry', short: 'All-Time', cls: 'time-bound-badge alltime' }
+      : (rangeVal === 1440
+        ? { badge: '⏱️ Past 24h Player Telemetry', short: 'Past 24h', cls: 'time-bound-badge time-24h' }
+        : { badge: '📅 Past 7d Player Telemetry', short: 'Past 7d', cls: 'time-bound-badge time-7d' });
+
+    const scopeBadge = document.getElementById('playersIntelScopeBadge');
+    if (scopeBadge) {
+      scopeBadge.textContent = scopeMeta.badge;
+      scopeBadge.className = scopeMeta.cls;
+    }
+    const ctxScopeBadge = document.getElementById('playersContextScopeBadge');
+    if (ctxScopeBadge) {
+      ctxScopeBadge.textContent = scopeMeta.short;
+      ctxScopeBadge.className = scopeMeta.cls;
+    }
+
+    const setTxt = (id, v) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = v;
+    };
+    const setHtml = (id, v) => {
+      const el = document.getElementById(id);
+      if (el) el.innerHTML = v;
+    };
+
+    // 1. 4 Decision KPIs
+    const mobPct = Number(k.mobileSharePct || 0);
+    const deskPct = Number(k.desktopSharePct || 0);
+    const spkPct = Number(k.speakerSharePct || 0);
+    setTxt('plrFormBadge', `${k.uniquePlayers || 0} client${(k.uniquePlayers || 0) === 1 ? '' : 's'}`);
+    setTxt('plrFormVal', `${mobPct}% / ${deskPct}% / ${spkPct}%`);
+    setTxt('plrFormDeltaTag', `${k.totalTlhHours || 0}h TLH`);
+    const bMob = document.getElementById('plrBarMobile');
+    const bDesk = document.getElementById('plrBarDesktop');
+    const bSpk = document.getElementById('plrBarSpeaker');
+    if (bMob) bMob.style.width = `${mobPct}%`;
+    if (bDesk) bDesk.style.width = `${deskPct}%`;
+    if (bSpk) bSpk.style.width = `${spkPct}%`;
+    setHtml('plrFormFooterLeft', `Mob: <strong class="mono">${k.mobileTlhHours || 0}h</strong> • Desk: <strong class="mono">${k.desktopTlhHours || 0}h</strong>`);
+    setHtml('plrFormFooterRight', `Hi-Fi: <strong class="mono">${k.speakerTlhHours || 0}h</strong>`);
+
+    const sp = k.stickiestPlayer;
+    if (sp) {
+      setTxt('plrStickiestBadge', `${sp.hookRatePct}% hooked`);
+      setTxt('plrStickiestVal', sp.player);
+      setHtml('plrStickiestFooterLeft', `Avg stay: <strong class="mono">${formatDurationNoSeconds(sp.avgStaySec)}</strong>`);
+      setHtml('plrStickiestFooterRight', `${escapeHtml(sp.channel || '')}`);
+    } else {
+      setTxt('plrStickiestBadge', 'Baseline');
+      setTxt('plrStickiestVal', 'Collecting...');
+      setHtml('plrStickiestFooterLeft', `Avg stay: <strong class="mono">0m</strong>`);
+      setHtml('plrStickiestFooterRight', `Channel: <strong class="mono">--</strong>`);
+    }
+
+    const bp = k.highestBouncePlayer;
+    if (bp) {
+      setTxt('plrBounceBadge', `${bp.bounceRatePct}% bounce`);
+      setTxt('plrBounceVal', bp.player);
+      const dropPart = bp.topDropTrack?.track
+        ? ` • Exit: <strong>${escapeHtml(bp.topDropTrack.track)}</strong>`
+        : '';
+      setHtml(
+        'plrBounceFooter',
+        `<strong class="mono">${bp.sessions}</strong> sess • Avg <strong class="mono">${formatDurationNoSeconds(bp.avgStaySec)}</strong>${dropPart}`
+      );
+    } else {
+      setTxt('plrBounceBadge', '0% bounce');
+      setTxt('plrBounceVal', 'Clean');
+      setTxt('plrBounceFooter', 'No <5m bounce clients in this window');
+    }
+
+    setTxt('plrChannelBadge', `${k.uniqueSignatures || 0} UA sig${(k.uniqueSignatures || 0) === 1 ? '' : 's'}`);
+    setTxt('plrChannelVal', `${k.directorySharePct || 0}% / ${k.directWebSharePct || 0}%`);
+    setHtml('plrChannelFooterLeft', `Dir: <strong class="mono">${k.directoryTlhHours || 0}h</strong> • Web: <strong class="mono">${k.directWebTlhHours || 0}h</strong>`);
+    setHtml(
+      'plrChannelFooterRight',
+      k.topDirectoryApp
+        ? `Top dir: <strong>${escapeHtml(k.topDirectoryApp.player)}</strong>`
+        : `Native OS: <strong class="mono">${k.nativeOsSharePct || 0}%</strong>`
+    );
+
+    // 2. Actionable Player & Distribution Brief
+    const briefEl = document.getElementById('playersBriefList');
+    if (briefEl) {
+      briefEl.innerHTML = recs.map(r => `
+        <article class="ov-brief-card sev-${escapeHtml(r.severity || 'clock')}">
+          <div class="ov-brief-top">
+            <span class="ov-brief-badge">${escapeHtml(r.badge || '')}</span>
+            ${r.targetNav ? `<button type="button" class="ov-brief-cta" data-nav-jump="${escapeHtml(r.targetNav)}" data-cta-label="${escapeHtml(r.ctaLabel || '')}">${escapeHtml(r.ctaLabel || 'Inspect')} →</button>` : ''}
+          </div>
+          <div class="ov-brief-title">${escapeHtml(r.title || '')}</div>
+          <div class="ov-brief-detail">${escapeHtml(r.detail || '')}</div>
+        </article>
+      `).join('');
+
+      briefEl.querySelectorAll('[data-nav-jump]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const target = btn.getAttribute('data-nav-jump');
+          const label = btn.getAttribute('data-cta-label') || '';
+          if (target === 'players' && /signature/i.test(label)) {
+            playersExplorerTab = 'signatures';
+            localStorage.setItem('ozonecast_players_tab', 'signatures');
+            renderPlayersExplorer(plrData);
+            document.getElementById('playersExplorerPanel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          } else if (target) {
+            setActiveNavView(target);
+          }
+        });
+      });
+    }
+
+    // 3. Access Channels Strip
+    const chStrip = document.getElementById('playersChannelStrip');
+    if (chStrip) {
+      if (channels.length === 0) {
+        chStrip.innerHTML = `<span style="font-size:11.5px;color:var(--text-muted)">No access channel sessions recorded in this window yet.</span>`;
+      } else {
+        chStrip.innerHTML = channels.map(ch => `
+          <span class="plr-channel-pill" title="${escapeHtml(ch.channel)}: ${ch.tlhHours}h TLH, ${ch.uniqueListeners} humans, ${ch.hookRatePct}% hooked">
+            <span>${escapeHtml(ch.channel)}</span>
+            <strong class="mono">${ch.tlhSharePct}%</strong>
+            <span class="plr-ch-meta mono">(${ch.tlhHours}h • ${ch.hookRatePct}% hook)</span>
+          </span>
+        `).join('');
+      }
+    }
+
+    // 4. Listening Contexts Grid ("How & Where They Listen")
+    const ctxGrid = document.getElementById('playersContextGrid');
+    if (ctxGrid) {
+      if (contexts.length === 0) {
+        ctxGrid.innerHTML = `<div style="color:var(--text-muted);font-size:12.5px;padding:12px 4px;grid-column:1 / -1">No human sessions recorded in this window yet. Switch to Past 7d or All-Time to inspect listening contexts.</div>`;
+      } else {
+        ctxGrid.innerHTML = contexts.map(c => {
+          const bounceColor = c.bounceRatePct >= 45
+            ? 'var(--accent-crimson)'
+            : (c.bounceRatePct >= 28 ? 'var(--accent-amber)' : 'var(--accent-emerald)');
+          const geoChips = (c.topCountries && c.topCountries.length > 0)
+            ? c.topCountries.map(g => `<span class="plr-geo-chip">${renderCountryFlag(g.countryCode, g.countryName, 13)} ${escapeHtml(g.countryCode)} <strong class="mono">${g.sharePct}%</strong></span>`).join('')
+            : `<span class="plr-geo-chip">🌍 Geo pending</span>`;
+          const topPlrText = (c.topPlayers && c.topPlayers.length > 0)
+            ? c.topPlayers.slice(0, 2).map(p => `${p.player} (${p.sharePct}%)`).join(', ')
+            : 'None';
+
+          return `
+            <article class="plr-context-card ctx-${escapeHtml(c.key)}">
+              <div class="ov-dp-head">
+                <div>
+                  <div class="ov-dp-title">${escapeHtml(c.emoji || '')} ${escapeHtml(c.label)}</div>
+                  <div class="plr-ctx-desc">${escapeHtml(c.description || '')}</div>
+                </div>
+                <span class="kpi-subtag mono">${c.tlhSharePct}% TLH</span>
+              </div>
+
+              <div class="ov-dp-stats mono">
+                <div>
+                  <div class="ov-dp-stat-label">TLH / Humans</div>
+                  <div class="ov-dp-stat-val">${c.tlhHours}h <span style="font-size:10px;color:var(--text-muted)">(${c.uniqueListeners})</span></div>
+                </div>
+                <div>
+                  <div class="ov-dp-stat-label">Bounce</div>
+                  <div class="ov-dp-stat-val" style="color:${bounceColor}">${c.bounceRatePct}%</div>
+                </div>
+                <div>
+                  <div class="ov-dp-stat-label">Avg Stay</div>
+                  <div class="ov-dp-stat-val">${formatDurationNoSeconds(c.avgStaySec)}</div>
+                </div>
+              </div>
+
+              <div class="plr-geo-chips">
+                ${geoChips}
+                <span class="plr-geo-chip mono">${escapeHtml(c.primaryDaypartEmoji || '🕒')} ${escapeHtml(c.preferredWindow || '--')}</span>
+              </div>
+
+              <div style="font-size:11px;color:var(--text-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="Top clients in this context: ${escapeHtml(topPlrText)}">
+                Top clients: <strong style="color:var(--text-primary)">${escapeHtml(topPlrText)}</strong>
+              </div>
+            </article>
+          `;
+        }).join('');
+      }
+    }
+
+    // 5. Granular Explorer (Players / Devices & OS / Raw User-Agents)
+    renderPlayersExplorer(plrData);
+  }
+
+  async function fetchPlayersIntelligence() {
+    try {
+      const res = await fetch(`/api/players/intelligence?range=${playersIntelRange}`);
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data.ok && data.playerIntelligence) {
+        if (dashboardState) {
+          dashboardState.playerIntelligence = data.playerIntelligence;
+        }
+        renderPlayerGranularIntelligence(data.playerIntelligence);
+      }
+    } catch (err) {
+      console.error('Error fetching granular player intelligence:', err);
     }
   }
 
@@ -5725,6 +6197,39 @@
       });
     });
 
+    document.querySelectorAll('#playersIntelScopeTabs .seg-btn').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const raw = Number(btn.getAttribute('data-plr-range'));
+        playersIntelRange = [0, 1440, 10080].includes(raw) ? raw : 10080;
+        localStorage.setItem('ozonecast_players_intel_range', String(playersIntelRange));
+        document.querySelectorAll('#playersIntelScopeTabs .seg-btn').forEach(b => {
+          b.classList.toggle('active', b === btn);
+        });
+        await fetchPlayersIntelligence();
+      });
+    });
+
+    document.querySelectorAll('#playersExplorerTabs .seg-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const nextTab = btn.getAttribute('data-plr-tab');
+        playersExplorerTab = ['players', 'devices', 'signatures'].includes(nextTab) ? nextTab : 'players';
+        localStorage.setItem('ozonecast_players_tab', playersExplorerTab);
+        document.querySelectorAll('#playersExplorerTabs .seg-btn').forEach(b => {
+          b.classList.toggle('active', b === btn);
+        });
+        if (dashboardState?.playerIntelligence) {
+          renderPlayersExplorer(dashboardState.playerIntelligence);
+        }
+      });
+    });
+
+    document.getElementById('playersExplorerSearch')?.addEventListener('input', e => {
+      playersSearchQuery = e.target.value || '';
+      if (dashboardState?.playerIntelligence) {
+        renderPlayersExplorer(dashboardState.playerIntelligence);
+      }
+    });
+
     window.addEventListener('resize', () => {
       if (dashboardState) {
         renderHistoryChart(dashboardState.history, dashboardState.trackChanges);
@@ -5756,7 +6261,7 @@
     },
     players: {
       title: 'Players',
-      subtitle: 'Media players, client categories, and operating system distribution',
+      subtitle: 'Granular listening contexts, apps, hardware models, OS builds & raw User-Agent telemetry',
     },
     bots: {
       title: 'Bots & Probes',

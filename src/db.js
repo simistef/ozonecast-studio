@@ -5409,6 +5409,789 @@ function getOriginRotationIntelligence(rangeMinutes = 10080, sourceMode = 'live'
   }
 }
 
+/**
+ * Granular Player, Listening Context & User-Agent Intelligence for the Players page.
+ * Re-parses raw User-Agent headers via parseUserAgent() so historical SQLite sessions
+ * immediately benefit from granular device models, OS versions, radio directories,
+ * smart speakers, social in-app browsers, and listening contexts.
+ */
+function getPlayerGranularIntelligence(rangeMinutes = 10080, sourceMode = 'live') {
+  const mode = sourceMode === 'imported' ? 'live' : (sourceMode || 'live');
+  const parsedRange = Number(rangeMinutes);
+  const safeRange = [0, 1440, 10080].includes(parsedRange) ? parsedRange : 10080;
+  const now = Date.now();
+  const since = safeRange > 0 ? now - safeRange * 60 * 1000 : 0;
+
+  const CONTEXT_META = {
+    mobile_app: {
+      key: 'mobile_app',
+      emoji: '📱',
+      label: 'Mobile Apps & Native Audio',
+      description: 'Radio directory apps & lock-screen native audio (commute, errands, walking)',
+    },
+    mobile_web: {
+      key: 'mobile_web',
+      emoji: '📲',
+      label: 'Mobile Web Browsers',
+      description: 'Playing directly in phone browser tabs (prone to screen-lock drops)',
+    },
+    desktop_web: {
+      key: 'desktop_web',
+      emoji: '💻',
+      label: 'Desk / Work Web Browsers',
+      description: 'Browser listening on Windows/Mac/Linux (office, study, workday)',
+    },
+    desktop_player: {
+      key: 'desktop_player',
+      emoji: '🎧',
+      label: 'Dedicated Desktop Players',
+      description: 'VLC, Winamp, foobar2000, AIMP, iTunes (power listeners & audiophiles)',
+    },
+    smart_speaker: {
+      key: 'smart_speaker',
+      emoji: '🔊',
+      label: 'Smart Speakers & Home Hi-Fi',
+      description: 'HomePod, Sonos, Alexa, Cast, WiiM, HEOS (living room & background)',
+    },
+    car: {
+      key: 'car',
+      emoji: '🚗',
+      label: 'In-Vehicle / Automotive',
+      description: 'CarPlay, Android Auto, Tesla & in-dash audio systems',
+    },
+    social_inapp: {
+      key: 'social_inapp',
+      emoji: '💬',
+      label: 'Social In-App Browsers',
+      description: 'Clicked from Facebook, Instagram, WhatsApp or TikTok (short visits)',
+    },
+    other: {
+      key: 'other',
+      emoji: '🧩',
+      label: 'Custom / Other Audio Clients',
+      description: 'Specialized stream players & custom hardware clients',
+    },
+  };
+
+  const DAYPART_DEFS = [
+    { key: 'morning', label: 'Morning Drive', emoji: '🌅' },
+    { key: 'midday', label: 'Midday / Work', emoji: '☀️' },
+    { key: 'evening', label: 'Evening Prime', emoji: '🌆' },
+    { key: 'lateNight', label: 'Late Night', emoji: '🌙' },
+  ];
+
+  const getDaypartKey = (hour) => {
+    if (hour >= 6 && hour < 11) return 'morning';
+    if (hour >= 11 && hour < 17) return 'midday';
+    if (hour >= 17 && hour < 23) return 'evening';
+    return 'lateNight';
+  };
+
+  const formatHour = (h) => `${String(((h % 24) + 24) % 24).padStart(2, '0')}:00`;
+
+  const formatStayBrief = (sec) => {
+    const s = Math.max(0, Math.round(Number(sec) || 0));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    if (h > 0) return m > 0 ? `${h}h ${m}m` : `${h}h`;
+    return `${m}m`;
+  };
+
+  const decodeTrack = (raw) => {
+    if (!raw) return '';
+    return String(raw)
+      .replace(/&amp;/gi, '&')
+      .replace(/&#0*39;|&apos;/gi, "'")
+      .replace(/&quot;/gi, '"')
+      .trim();
+  };
+
+  const computePreferredWindow = (hourlyArr) => {
+    let bestStart = 0;
+    let bestSum = -1;
+    for (let h = 0; h < 24; h++) {
+      const sum3 = hourlyArr[h] + hourlyArr[(h + 1) % 24] + hourlyArr[(h + 2) % 24];
+      if (sum3 > bestSum) {
+        bestSum = sum3;
+        bestStart = h;
+      }
+    }
+    return `${formatHour(bestStart)}–${formatHour(bestStart + 3)}`;
+  };
+
+  const computeMedian = (arr) => {
+    if (!arr || arr.length === 0) return 0;
+    const sorted = [...arr].sort((a, b) => a - b);
+    const mid = Math.floor(sorted.length / 2);
+    return sorted.length % 2 === 1
+      ? Math.round(sorted[mid])
+      : Math.round((sorted[mid - 1] + sorted[mid]) / 2);
+  };
+
+  const emptyResult = {
+    rangeMinutes: safeRange,
+    sourceMode: mode,
+    kpis: {
+      totalTlhHours: 0,
+      totalSessions: 0,
+      totalHumanListeners: 0,
+      uniquePlayers: 0,
+      uniqueSignatures: 0,
+      mobileSharePct: 0,
+      desktopSharePct: 0,
+      speakerSharePct: 0,
+      otherSharePct: 0,
+      mobileTlhHours: 0,
+      desktopTlhHours: 0,
+      speakerTlhHours: 0,
+      directorySharePct: 0,
+      directoryTlhHours: 0,
+      directWebSharePct: 0,
+      directWebTlhHours: 0,
+      nativeOsSharePct: 0,
+      desktopPlayerSharePct: 0,
+      socialSharePct: 0,
+      stickiestPlayer: null,
+      highestBouncePlayer: null,
+      topDirectoryApp: null,
+    },
+    recommendations: [],
+    contexts: [],
+    channels: [],
+    players: [],
+    devices: [],
+    signatures: [],
+  };
+
+  try {
+    const ignoredSet = new Set(BUILTIN_IGNORED_TRACKS.map(t => t.toLowerCase().trim()));
+    try {
+      const customIgnored = db.prepare('SELECT track FROM ignored_detractor_tracks').all();
+      for (const r of customIgnored) {
+        if (r.track) ignoredSet.add(decodeTrack(r.track).toLowerCase());
+      }
+    } catch (_) {}
+
+    const isValidTrack = (raw) => {
+      const clean = decodeTrack(raw);
+      if (!clean || clean.length < 3) return false;
+      const low = clean.toLowerCase();
+      return !low.startsWith('/') && !ignoredSet.has(low);
+    };
+
+    const sessions = db.prepare(`
+      SELECT
+        ${LISTENER_IDENTITY_SQL} as identity_key,
+        ls.ip,
+        ls.user_agent,
+        ls.country_code,
+        ls.country_name,
+        ls.city,
+        ls.first_seen,
+        ls.last_seen,
+        ls.duration_seconds,
+        ls.is_active,
+        ls.last_track
+      FROM listener_sessions ls
+      LEFT JOIN ip_aliases ia ON ls.ip = ia.ip
+      WHERE ls.source_mode = ?
+        AND (? = 0 OR ls.last_seen >= ?)
+        AND ls.ip NOT IN (${ADMIN_IP_SUBQUERY})
+        AND ls.category != 'Bot / Ripper'
+        AND ls.ip NOT IN (SELECT ip FROM bot_ips)
+        AND LOWER(ls.user_agent) NOT LIKE '%bot%'
+        AND LOWER(ls.user_agent) NOT LIKE '%onlineradiobox%'
+        AND LOWER(ls.user_agent) NOT LIKE '%crawler%'
+        AND LOWER(ls.user_agent) NOT LIKE '%spider%'
+        AND LOWER(ls.user_agent) NOT LIKE '%streamripper%'
+        AND ls.duration_seconds >= 15
+    `).all(mode, since, since);
+
+    if (!sessions || sessions.length === 0) {
+      return emptyResult;
+    }
+
+    const createBucket = (base) => ({
+      ...base,
+      identities: new Map(), // identity_key -> session count
+      sessions: 0,
+      hookedSessions: 0,
+      bouncedSessions: 0,
+      totalSec: 0,
+      durations: [],
+      hourlyMinutes: new Array(24).fill(0),
+      daypartMinutes: { morning: 0, midday: 0, evening: 0, lateNight: 0 },
+      countries: new Map(), // cc -> { countryCode, countryName, sec }
+      cities: new Map(), // key -> { city, countryCode, sec }
+      players: new Map(), // player -> sec
+      channels: new Map(), // channel -> sec
+      versions: new Map(), // ver -> count
+      deviceModels: new Map(), // model -> sec
+      osDetails: new Map(), // osDetail -> sec
+      dropTracks: new Map(), // normTrack -> { track, identities: Set }
+      lastSeen: 0,
+    });
+
+    const contextMap = new Map();
+    const channelMap = new Map();
+    const playerMap = new Map();
+    const deviceMap = new Map();
+    const sigMap = new Map();
+
+    const allIdentities = new Set();
+    let totalStationSec = 0;
+    let totalHumanSessions = 0;
+
+    let mobileSec = 0;
+    let desktopSec = 0;
+    let speakerSec = 0;
+    let otherFormSec = 0;
+
+    let directorySec = 0;
+    let directWebSec = 0;
+    let nativeOsSec = 0;
+    let desktopPlayerSec = 0;
+    let socialSec = 0;
+
+    const distributeSessionHours = (bucket, startTs, durSec) => {
+      const clampedSec = Math.min(durSec, 12 * 3600);
+      const startDate = new Date(startTs);
+      let remainingMin = clampedSec / 60;
+      let curHour = startDate.getHours();
+      let minsLeftInHour = 60 - startDate.getMinutes();
+      let safety = 0;
+      while (remainingMin > 0 && safety < 24) {
+        const slice = Math.min(remainingMin, minsLeftInHour);
+        bucket.hourlyMinutes[curHour] += slice;
+        const dpKey = getDaypartKey(curHour);
+        bucket.daypartMinutes[dpKey] += slice;
+        remainingMin -= slice;
+        curHour = (curHour + 1) % 24;
+        minsLeftInHour = 60;
+        safety++;
+      }
+    };
+
+    const addToBucket = (bucket, s, parsed, durSec, startTs, cc, cn, cleanCity, cleanTrack) => {
+      bucket.sessions++;
+      bucket.totalSec += durSec;
+      bucket.durations.push(durSec);
+      bucket.identities.set(s.identity_key, (bucket.identities.get(s.identity_key) || 0) + 1);
+      if (durSec >= 300) bucket.hookedSessions++;
+      else bucket.bouncedSessions++;
+      if ((Number(s.last_seen) || 0) > bucket.lastSeen) {
+        bucket.lastSeen = Number(s.last_seen) || 0;
+      }
+
+      distributeSessionHours(bucket, startTs, durSec);
+
+      if (cc && cc !== 'UN') {
+        if (!bucket.countries.has(cc)) {
+          bucket.countries.set(cc, { countryCode: cc, countryName: cn, sec: 0 });
+        }
+        bucket.countries.get(cc).sec += durSec;
+      }
+      if (cleanCity) {
+        const cKey = `${cleanCity}::${cc}`;
+        if (!bucket.cities.has(cKey)) {
+          bucket.cities.set(cKey, { city: cleanCity, countryCode: cc, sec: 0 });
+        }
+        bucket.cities.get(cKey).sec += durSec;
+      }
+      bucket.players.set(parsed.player, (bucket.players.get(parsed.player) || 0) + durSec);
+      bucket.channels.set(parsed.channel, (bucket.channels.get(parsed.channel) || 0) + durSec);
+      if (parsed.playerVersion) {
+        bucket.versions.set(parsed.playerVersion, (bucket.versions.get(parsed.playerVersion) || 0) + 1);
+      }
+      if (parsed.deviceModel) {
+        bucket.deviceModels.set(parsed.deviceModel, (bucket.deviceModels.get(parsed.deviceModel) || 0) + durSec);
+      }
+      if (parsed.osDetail) {
+        bucket.osDetails.set(parsed.osDetail, (bucket.osDetails.get(parsed.osDetail) || 0) + durSec);
+      }
+
+      if (!s.is_active && cleanTrack && isValidTrack(cleanTrack)) {
+        const norm = cleanTrack.toLowerCase();
+        if (!bucket.dropTracks.has(norm)) {
+          bucket.dropTracks.set(norm, { track: cleanTrack, identities: new Set() });
+        }
+        bucket.dropTracks.get(norm).identities.add(s.identity_key);
+      }
+    };
+
+    for (const s of sessions) {
+      const parsed = parseUserAgent(s.user_agent);
+      if (parsed.isRipper || parsed.category === 'Bot / Ripper') continue;
+
+      const durSec = Math.max(15, Number(s.duration_seconds) || 0);
+      const startTs = Number(s.first_seen) || (Number(s.last_seen) - durSec * 1000);
+      const cc = (s.country_code || 'UN').trim().toUpperCase() || 'UN';
+      const cn = (s.country_name || cc).trim() || cc;
+      const rawCity = (s.city || '').trim();
+      const cleanCity = (
+        rawCity &&
+        rawCity !== cn &&
+        rawCity !== 'Unknown' &&
+        rawCity !== 'Unknown City' &&
+        !rawCity.startsWith('Unresolved')
+      ) ? rawCity : '';
+      const cleanTrack = decodeTrack(s.last_track);
+
+      totalStationSec += durSec;
+      totalHumanSessions++;
+      allIdentities.add(s.identity_key);
+
+      // Form factor totals
+      if (parsed.formFactor === 'Mobile') mobileSec += durSec;
+      else if (parsed.formFactor === 'Desktop') desktopSec += durSec;
+      else if (parsed.formFactor === 'Smart Speaker / TV') speakerSec += durSec;
+      else otherFormSec += durSec;
+
+      // Channel totals
+      if (parsed.channel === 'Radio Directory / App') directorySec += durSec;
+      else if (parsed.channel === 'Direct Web') directWebSec += durSec;
+      else if (parsed.channel === 'Native OS Stream') nativeOsSec += durSec;
+      else if (parsed.channel === 'Desktop Player') desktopPlayerSec += durSec;
+      else if (parsed.channel === 'Social In-App') socialSec += durSec;
+
+      // 1. Context bucket
+      const ctxKey = CONTEXT_META[parsed.context] ? parsed.context : 'other';
+      if (!contextMap.has(ctxKey)) {
+        contextMap.set(ctxKey, createBucket({ ...CONTEXT_META[ctxKey] }));
+      }
+      addToBucket(contextMap.get(ctxKey), s, parsed, durSec, startTs, cc, cn, cleanCity, cleanTrack);
+
+      // 2. Channel bucket
+      const chKey = parsed.channel || 'Custom Client';
+      if (!channelMap.has(chKey)) {
+        channelMap.set(chKey, createBucket({ channel: chKey }));
+      }
+      addToBucket(channelMap.get(chKey), s, parsed, durSec, startTs, cc, cn, cleanCity, cleanTrack);
+
+      // 3. Player bucket
+      const pKey = parsed.player || 'Unknown Client';
+      if (!playerMap.has(pKey)) {
+        playerMap.set(pKey, createBucket({
+          player: pKey,
+          category: parsed.category,
+          channel: parsed.channel,
+          context: ctxKey,
+          contextLabel: parsed.contextLabel,
+          formFactor: parsed.formFactor,
+        }));
+      }
+      addToBucket(playerMap.get(pKey), s, parsed, durSec, startTs, cc, cn, cleanCity, cleanTrack);
+
+      // 4. Granular Device + OS bucket
+      const devModel = parsed.deviceModel || parsed.os || 'Unknown Device';
+      const osDet = parsed.osDetail || parsed.os || 'Unknown OS';
+      const devKey = `${devModel}::${osDet}`;
+      if (!deviceMap.has(devKey)) {
+        deviceMap.set(devKey, createBucket({
+          deviceKey: devKey,
+          deviceModel: devModel,
+          osDetail: osDet,
+          os: parsed.os,
+          formFactor: parsed.formFactor,
+        }));
+      }
+      addToBucket(deviceMap.get(devKey), s, parsed, durSec, startTs, cc, cn, cleanCity, cleanTrack);
+
+      // 5. Exact Raw User-Agent Signature bucket
+      const rawUa = parsed.raw || 'Unknown Client';
+      if (!sigMap.has(rawUa)) {
+        sigMap.set(rawUa, createBucket({
+          rawUa,
+          player: parsed.player,
+          playerVersion: parsed.playerVersion || '',
+          channel: parsed.channel,
+          contextLabel: parsed.contextLabel,
+          deviceModel: devModel,
+          osDetail: osDet,
+          formFactor: parsed.formFactor,
+        }));
+      }
+      addToBucket(sigMap.get(rawUa), s, parsed, durSec, startTs, cc, cn, cleanCity, cleanTrack);
+    }
+
+    if (totalHumanSessions === 0 || totalStationSec <= 0) {
+      return emptyResult;
+    }
+
+    const summarizeGeoAndTiming = (b) => {
+      const uniqueListeners = b.identities.size;
+      const returningIdentities = Array.from(b.identities.values()).filter(c => c >= 2).length;
+      const returnRatePct = uniqueListeners > 0 ? Math.round((returningIdentities / uniqueListeners) * 100) : 0;
+      const hookRatePct = b.sessions > 0 ? Math.round((b.hookedSessions / b.sessions) * 100) : 0;
+      const bounceRatePct = b.sessions > 0 ? Math.round((b.bouncedSessions / b.sessions) * 100) : 0;
+      const avgStaySec = b.sessions > 0 ? Math.round(b.totalSec / b.sessions) : 0;
+      const medianStaySec = computeMedian(b.durations);
+      const tlhHours = Number((b.totalSec / 3600).toFixed(1));
+      const tlhSharePct = totalStationSec > 0 ? Math.round((b.totalSec / totalStationSec) * 100) : 0;
+      const sessionsPerListener = uniqueListeners > 0 ? Number((b.sessions / uniqueListeners).toFixed(1)) : 0;
+
+      const preferredWindow = computePreferredWindow(b.hourlyMinutes);
+      let primaryDp = DAYPART_DEFS[0];
+      let primaryDpVal = -1;
+      for (const def of DAYPART_DEFS) {
+        if ((b.daypartMinutes[def.key] || 0) > primaryDpVal) {
+          primaryDpVal = b.daypartMinutes[def.key] || 0;
+          primaryDp = def;
+        }
+      }
+
+      const topCountries = Array.from(b.countries.values())
+        .sort((a, c) => c.sec - a.sec)
+        .slice(0, 3)
+        .map(c => ({
+          countryCode: c.countryCode,
+          countryName: c.countryName,
+          sharePct: b.totalSec > 0 ? Math.round((c.sec / b.totalSec) * 100) : 0,
+        }));
+
+      const topCities = Array.from(b.cities.values())
+        .sort((a, c) => c.sec - a.sec)
+        .slice(0, 2)
+        .map(c => ({ city: c.city, countryCode: c.countryCode }));
+
+      const topPlayers = Array.from(b.players.entries())
+        .sort((a, c) => c[1] - a[1])
+        .slice(0, 3)
+        .map(([p, sec]) => ({
+          player: p,
+          sharePct: b.totalSec > 0 ? Math.round((sec / b.totalSec) * 100) : 0,
+        }));
+
+      const topDropTrack = Array.from(b.dropTracks.values())
+        .map(d => ({ track: d.track, drops: d.identities.size }))
+        .sort((a, c) => c.drops - a.drops)[0] || null;
+
+      return {
+        uniqueListeners,
+        sessions: b.sessions,
+        sessionsPerListener,
+        tlhHours,
+        tlhSharePct,
+        hookRatePct,
+        bounceRatePct,
+        avgStaySec,
+        medianStaySec,
+        returnRatePct,
+        hourlyMinutes: b.hourlyMinutes.map(m => Number(m.toFixed(1))),
+        preferredWindow,
+        primaryDaypart: primaryDp.label,
+        primaryDaypartEmoji: primaryDp.emoji,
+        topCountries,
+        topCities,
+        topPlayers,
+        topDropTrack,
+      };
+    };
+
+    // Finalize Contexts
+    const contexts = Array.from(contextMap.values())
+      .sort((a, b) => b.totalSec - a.totalSec || b.sessions - a.sessions)
+      .map(b => {
+        const s = summarizeGeoAndTiming(b);
+        return {
+          key: b.key,
+          emoji: b.emoji,
+          label: b.label,
+          description: b.description,
+          ...s,
+        };
+      });
+
+    // Finalize Channels
+    const channels = Array.from(channelMap.values())
+      .sort((a, b) => b.totalSec - a.totalSec || b.sessions - a.sessions)
+      .map(b => {
+        const s = summarizeGeoAndTiming(b);
+        return {
+          channel: b.channel,
+          tlhHours: s.tlhHours,
+          tlhSharePct: s.tlhSharePct,
+          uniqueListeners: s.uniqueListeners,
+          sessions: s.sessions,
+          hookRatePct: s.hookRatePct,
+          bounceRatePct: s.bounceRatePct,
+          avgStaySec: s.avgStaySec,
+        };
+      });
+
+    // Finalize Players
+    const allPlayers = Array.from(playerMap.values())
+      .sort((a, b) => b.totalSec - a.totalSec || b.sessions - a.sessions)
+      .map(b => {
+        const s = summarizeGeoAndTiming(b);
+        const versions = Array.from(b.versions.entries())
+          .sort((a, c) => c[1] - a[1])
+          .slice(0, 3)
+          .map(([v]) => v);
+        const topDeviceModel = Array.from(b.deviceModels.entries()).sort((a, c) => c[1] - a[1])[0]?.[0] || '';
+        const topOsDetail = Array.from(b.osDetails.entries()).sort((a, c) => c[1] - a[1])[0]?.[0] || '';
+
+        let healthTag = { label: '📻 Steady Client', tone: 'cyan' };
+        if (s.bounceRatePct >= 45 && s.sessions >= 3) {
+          healthTag = { label: '⚠️ High Bounce', tone: 'crimson' };
+        } else if (s.sessionsPerListener >= 2.5 && s.medianStaySec < 900 && s.sessions >= 4) {
+          healthTag = { label: '🔄 Frequent Reconnects', tone: 'amber' };
+        } else if (s.avgStaySec >= 3600 && s.hookRatePct >= 70) {
+          healthTag = { label: '🔥 Marathon Client', tone: 'amber' };
+        } else if (s.hookRatePct >= 70 && s.avgStaySec >= 1200) {
+          healthTag = { label: '💎 Sticky Player', tone: 'emerald' };
+        } else if (b.channel === 'Radio Directory / App') {
+          healthTag = { label: '📡 Directory App', tone: 'indigo' };
+        }
+
+        return {
+          player: b.player,
+          category: b.category,
+          channel: b.channel,
+          context: b.context,
+          contextLabel: b.contextLabel,
+          formFactor: b.formFactor,
+          versions,
+          topDeviceModel,
+          topOsDetail,
+          healthTag,
+          ...s,
+        };
+      });
+
+    // Finalize Granular Devices / OS
+    const devices = Array.from(deviceMap.values())
+      .sort((a, b) => b.totalSec - a.totalSec || b.sessions - a.sessions)
+      .slice(0, 16)
+      .map(b => {
+        const s = summarizeGeoAndTiming(b);
+        const topPlayer = s.topPlayers[0]?.player || 'Unknown';
+        const topChannel = Array.from(b.channels.entries()).sort((a, c) => c[1] - a[1])[0]?.[0] || 'Custom Client';
+        return {
+          deviceKey: b.deviceKey,
+          deviceModel: b.deviceModel,
+          osDetail: b.osDetail,
+          os: b.os,
+          formFactor: b.formFactor,
+          topPlayer,
+          topChannel,
+          ...s,
+        };
+      });
+
+    // Finalize Raw User-Agent Signatures
+    const signatures = Array.from(sigMap.values())
+      .sort((a, b) => b.totalSec - a.totalSec || b.sessions - a.sessions)
+      .slice(0, 30)
+      .map(b => {
+        const s = summarizeGeoAndTiming(b);
+        return {
+          rawUa: b.rawUa,
+          player: b.player,
+          playerVersion: b.playerVersion,
+          channel: b.channel,
+          contextLabel: b.contextLabel,
+          deviceModel: b.deviceModel,
+          osDetail: b.osDetail,
+          formFactor: b.formFactor,
+          uniqueListeners: s.uniqueListeners,
+          sessions: s.sessions,
+          tlhHours: s.tlhHours,
+          tlhSharePct: s.tlhSharePct,
+          hookRatePct: s.hookRatePct,
+          bounceRatePct: s.bounceRatePct,
+          avgStaySec: s.avgStaySec,
+          preferredWindow: s.preferredWindow,
+          topCountry: s.topCountries[0] || null,
+          topCity: s.topCities[0] || null,
+          lastSeen: b.lastSeen,
+        };
+      });
+
+    // Compute Decision KPIs
+    const totalTlhHours = Number((totalStationSec / 3600).toFixed(1));
+    const mobileSharePct = Math.round((mobileSec / totalStationSec) * 100);
+    const desktopSharePct = Math.round((desktopSec / totalStationSec) * 100);
+    const speakerSharePct = Math.round((speakerSec / totalStationSec) * 100);
+    const otherSharePct = Math.max(0, 100 - mobileSharePct - desktopSharePct - speakerSharePct);
+
+    const directorySharePct = Math.round((directorySec / totalStationSec) * 100);
+    const directWebSharePct = Math.round((directWebSec / totalStationSec) * 100);
+    const nativeOsSharePct = Math.round((nativeOsSec / totalStationSec) * 100);
+    const desktopPlayerSharePct = Math.round((desktopPlayerSec / totalStationSec) * 100);
+    const socialSharePct = Math.round((socialSec / totalStationSec) * 100);
+
+    const qualifiedPlayers = allPlayers.filter(p => p.sessions >= 2);
+    const playerPool = qualifiedPlayers.length > 0 ? qualifiedPlayers : allPlayers;
+
+    const stickiestPlayerRaw = [...playerPool]
+      .sort((a, b) => (b.hookRatePct * 0.4 + Math.min(b.avgStaySec / 60, 180) * 0.6) - (a.hookRatePct * 0.4 + Math.min(a.avgStaySec / 60, 180) * 0.6))[0] || null;
+
+    const highestBouncePlayerRaw = [...playerPool]
+      .filter(p => p.bounceRatePct > 0)
+      .sort((a, b) => b.bounceRatePct - a.bounceRatePct || b.sessions - a.sessions)[0] || null;
+
+    const topDirectoryRaw = allPlayers.find(p => p.channel === 'Radio Directory / App') || null;
+
+    // Dynamic Actionable Recommendations
+    const recommendations = [];
+    const mobWebCtx = contexts.find(c => c.key === 'mobile_web');
+    const mobAppCtx = contexts.find(c => c.key === 'mobile_app');
+    const deskWebCtx = contexts.find(c => c.key === 'desktop_web');
+    const speakerCtx = contexts.find(c => c.key === 'smart_speaker');
+    const deskPlayerCtx = contexts.find(c => c.key === 'desktop_player');
+    const socialCtx = contexts.find(c => c.key === 'social_inapp');
+
+    // 1. Mobile Web vs Native App Drop Alert
+    if (mobWebCtx && mobWebCtx.sessions >= 2) {
+      const appBounce = mobAppCtx ? mobAppCtx.bounceRatePct : null;
+      if ((appBounce !== null && mobWebCtx.bounceRatePct - appBounce >= 15 && mobWebCtx.bounceRatePct >= 35) || mobWebCtx.bounceRatePct >= 45) {
+        const cmpText = appBounce !== null
+          ? ` vs ${appBounce}% on mobile radio apps/native audio`
+          : '';
+        recommendations.push({
+          severity: 'leak',
+          badge: '📱 MOBILE WEB DROP-OFF',
+          title: `Mobile browser listeners bounce at ${mobWebCtx.bounceRatePct}%${cmpText}`,
+          detail: `Phone browsers (${mobWebCtx.topPlayers.map(p => p.player).join(', ')}) often pause audio when screens lock or tabs background. Promote TuneIn / Simple Radio links or a direct stream URL on your mobile site.`,
+          targetNav: 'listeners',
+          ctaLabel: 'Check Retention',
+        });
+      }
+    }
+
+    // 2. Reconnect / Stream Stability Alert
+    const flakyPlayer = allPlayers.find(p => p.sessions >= 4 && p.sessionsPerListener >= 2.5 && p.medianStaySec < 900);
+    if (flakyPlayer) {
+      recommendations.push({
+        severity: 'burnout',
+        badge: '🔄 RECONNECT LOOP DETECTED',
+        title: `${flakyPlayer.player} averages ${flakyPlayer.sessionsPerListener} sessions/listener with ${formatStayBrief(flakyPlayer.medianStaySec)} median stay`,
+        detail: `High session frequency + short median duration on ${flakyPlayer.player} (${flakyPlayer.topOsDetail || flakyPlayer.formFactor}) signals mobile handoffs, buffering drops, or keep-alive timeouts. Consider offering a lower-bitrate AAC+ fallback mount.`,
+          targetNav: 'players',
+          ctaLabel: 'Inspect Signatures',
+      });
+    }
+
+    // 3. Smart Speaker / Dedicated Desktop Hi-Fi Power Segment
+    const hifiCtx = (speakerCtx && speakerCtx.tlhHours >= 0.5) ? speakerCtx : ((deskPlayerCtx && deskPlayerCtx.tlhHours >= 0.5) ? deskPlayerCtx : null);
+    const webRefAvg = deskWebCtx?.avgStaySec || mobWebCtx?.avgStaySec || 0;
+    if (hifiCtx && hifiCtx.avgStaySec >= 1800 && (webRefAvg === 0 || hifiCtx.avgStaySec >= webRefAvg * 1.4)) {
+      const topPlaces = hifiCtx.topCountries.slice(0, 2).map(c => c.countryName).join(' & ');
+      recommendations.push({
+        severity: 'promote',
+        badge: hifiCtx.key === 'smart_speaker' ? '🔊 SMART SPEAKER MARATHON' : '🎧 HI-FI POWER LISTENERS',
+        title: `${hifiCtx.label} stay ${formatStayBrief(hifiCtx.avgStaySec)} on average (${hifiCtx.hookRatePct}% hooked)`,
+        detail: `Led by ${hifiCtx.topPlayers.slice(0, 2).map(p => p.player).join(' & ')}${topPlaces ? ` in ${topPlaces}` : ''}, peaking ${hifiCtx.preferredWindow}. These background listeners tolerate zero jarring genre jumps — keep seamless flow and clean ICY metadata.`,
+        targetNav: 'overview',
+        ctaLabel: 'Rotation Scorecard',
+      });
+    }
+
+    // 4. Social In-App OR Directory Distribution Insight
+    if (socialCtx && socialCtx.sessions >= 2) {
+      recommendations.push({
+        severity: 'hook',
+        badge: '💬 SOCIAL IN-APP TRAFFIC',
+        title: `${socialCtx.uniqueListeners} listener${socialCtx.uniqueListeners === 1 ? '' : 's'} arrived via ${socialCtx.topPlayers.map(p => p.player).join(' / ')}`,
+        detail: `In-app social browsers cut audio immediately when users swipe back (avg stay ${formatStayBrief(socialCtx.avgStaySec)}). Add an "Open in Browser / Radio App" prompt on your landing page for social shares.`,
+        targetNav: 'origin',
+        ctaLabel: 'View Origin',
+      });
+    } else if (topDirectoryRaw && directorySharePct >= 10) {
+      recommendations.push({
+        severity: 'growth',
+        badge: '📡 DIRECTORY DISTRIBUTION',
+        title: `Radio directory apps drive ${directorySharePct}% of total listening hours (${Number((directorySec / 3600).toFixed(1))}h)`,
+        detail: `${topDirectoryRaw.player} leads with ${topDirectoryRaw.tlhHours}h TLH and ${topDirectoryRaw.hookRatePct}% hook rate. Keep your station logo, genre tags, and stream URL fresh across TuneIn, Simple Radio & Radio Garden.`,
+        targetNav: 'origin',
+        ctaLabel: 'Geo Markets',
+      });
+    } else if (directorySharePct === 0 && totalHumanSessions >= 5) {
+      recommendations.push({
+        severity: 'clock',
+        badge: '📡 UNTAPPED DIRECTORIES',
+        title: `0% of listening hours came from radio directory apps in this window`,
+        detail: `Almost all listeners connect via direct browsers or players (${directWebSharePct}% Direct Web). Submitting OZONE.FM to Radio Garden, Simple Radio, TuneIn & RadioBrowser unlocks free mobile & smart-speaker discovery.`,
+        targetNav: 'origin',
+        ctaLabel: 'Check Geo Reach',
+      });
+    }
+
+    if (recommendations.length === 0) {
+      recommendations.push({
+        severity: 'clock',
+        badge: '🎚️ PLAYER TELEMETRY ACTIVE',
+        title: `Decoded ${allPlayers.length} distinct client${allPlayers.length === 1 ? '' : 's'} across ${sigMap.size} User-Agent signature${sigMap.size === 1 ? '' : 's'}`,
+        detail: `Switch to Past 7d or All-Time to uncover mobile vs. desktop retention gaps, reconnect loops, and directory app performance.`,
+        targetNav: 'overview',
+        ctaLabel: 'Back to Overview',
+      });
+    }
+
+    return {
+      rangeMinutes: safeRange,
+      sourceMode: mode,
+      kpis: {
+        totalTlhHours,
+        totalSessions: totalHumanSessions,
+        totalHumanListeners: allIdentities.size,
+        uniquePlayers: allPlayers.length,
+        uniqueSignatures: sigMap.size,
+        mobileSharePct,
+        desktopSharePct,
+        speakerSharePct,
+        otherSharePct,
+        mobileTlhHours: Number((mobileSec / 3600).toFixed(1)),
+        desktopTlhHours: Number((desktopSec / 3600).toFixed(1)),
+        speakerTlhHours: Number((speakerSec / 3600).toFixed(1)),
+        directorySharePct,
+        directoryTlhHours: Number((directorySec / 3600).toFixed(1)),
+        directWebSharePct,
+        directWebTlhHours: Number((directWebSec / 3600).toFixed(1)),
+        nativeOsSharePct,
+        desktopPlayerSharePct,
+        socialSharePct,
+        stickiestPlayer: stickiestPlayerRaw ? {
+          player: stickiestPlayerRaw.player,
+          channel: stickiestPlayerRaw.channel,
+          contextLabel: stickiestPlayerRaw.contextLabel,
+          hookRatePct: stickiestPlayerRaw.hookRatePct,
+          avgStaySec: stickiestPlayerRaw.avgStaySec,
+          tlhHours: stickiestPlayerRaw.tlhHours,
+          topCountry: stickiestPlayerRaw.topCountries[0] || null,
+        } : null,
+        highestBouncePlayer: highestBouncePlayerRaw ? {
+          player: highestBouncePlayerRaw.player,
+          channel: highestBouncePlayerRaw.channel,
+          contextLabel: highestBouncePlayerRaw.contextLabel,
+          bounceRatePct: highestBouncePlayerRaw.bounceRatePct,
+          sessions: highestBouncePlayerRaw.sessions,
+          avgStaySec: highestBouncePlayerRaw.avgStaySec,
+          topDropTrack: highestBouncePlayerRaw.topDropTrack,
+          topCountry: highestBouncePlayerRaw.topCountries[0] || null,
+        } : null,
+        topDirectoryApp: topDirectoryRaw ? {
+          player: topDirectoryRaw.player,
+          tlhHours: topDirectoryRaw.tlhHours,
+          tlhSharePct: topDirectoryRaw.tlhSharePct,
+          uniqueListeners: topDirectoryRaw.uniqueListeners,
+          hookRatePct: topDirectoryRaw.hookRatePct,
+        } : null,
+      },
+      recommendations: recommendations.slice(0, 4),
+      contexts,
+      channels,
+      players: allPlayers.slice(0, 16),
+      devices,
+      signatures,
+    };
+  } catch (err) {
+    console.error('Error computing granular player intelligence:', err);
+    return emptyResult;
+  }
+}
+
 module.exports = {
   db,
   getConfig,
@@ -5422,6 +6205,7 @@ module.exports = {
   getTopListenerHabitSummary,
   getOverviewRotationIntelligence,
   getOriginRotationIntelligence,
+  getPlayerGranularIntelligence,
   getNewListenerRetentionSummary,
   getListenersHistoricalSummary,
   getAggregatedStats,

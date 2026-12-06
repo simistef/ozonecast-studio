@@ -34,18 +34,143 @@ function parseDurationValue(str) {
 }
 
 /**
- * Parses an Icecast User-Agent string into structured telemetry
+ * Helper: map common Android build model codes to readable brand + model labels
+ */
+function formatAndroidModel(rawModel) {
+  if (!rawModel) return 'Android Device';
+  const m = String(rawModel).replace(/\s+/g, ' ').trim();
+  if (!m || /^k$/i.test(m) || /^linux$/i.test(m)) return 'Android Device';
+  if (/^SM-/i.test(m) || /^GT-/i.test(m)) return `Samsung ${m}`;
+  if (/^Pixel/i.test(m)) return `Google ${m}`;
+  if (/^(Redmi|POCO|Mi\s)/i.test(m)) return `Xiaomi ${m}`;
+  if (/^(moto|XT\d)/i.test(m)) return `Motorola ${m}`;
+  if (/^RMX/i.test(m)) return `Realme ${m}`;
+  if (/^CPH/i.test(m)) return `OPPO ${m}`;
+  if (/^OnePlus/i.test(m)) return m;
+  return m.slice(0, 32);
+}
+
+/**
+ * Helper: extract clean OS + device model detail from a User-Agent string
+ */
+function extractOsAndDevice(ua, lower) {
+  let os = 'Unknown';
+  let osDetail = 'Unknown';
+  let deviceModel = '';
+  let formFactor = 'Other';
+
+  if (lower.includes('audioaccessory5,')) {
+    return { os: 'HomePod Software (audioOS)', osDetail: 'audioOS (HomePod mini)', deviceModel: 'Apple HomePod mini', formFactor: 'Smart Speaker / TV' };
+  }
+  if (lower.includes('audioaccessory6,')) {
+    return { os: 'HomePod Software (audioOS)', osDetail: 'audioOS (HomePod 2nd Gen)', deviceModel: 'Apple HomePod (2nd Gen)', formFactor: 'Smart Speaker / TV' };
+  }
+  if (lower.includes('audioaccessory') || lower.includes('homepod')) {
+    return { os: 'HomePod Software (audioOS)', osDetail: 'audioOS (HomePod)', deviceModel: 'Apple HomePod', formFactor: 'Smart Speaker / TV' };
+  }
+  if (lower.includes('appletv') || lower.includes('apple tv')) {
+    return { os: 'tvOS', osDetail: 'tvOS', deviceModel: 'Apple TV', formFactor: 'Smart Speaker / TV' };
+  }
+
+  if (lower.includes('iphone') || lower.includes('ipad') || lower.includes('ipod') || lower.includes('cpu os') || lower.includes('ios/')) {
+    os = 'iOS';
+    const iosVerMatch = ua.match(/(?:CPU\s+(?:iPhone\s+)?OS|iOS)[/\s]([\d_.]+)/i);
+    const iosVer = iosVerMatch ? iosVerMatch[1].replace(/_/g, '.').split('.').slice(0, 2).join('.') : '';
+    osDetail = iosVer ? `iOS ${iosVer}` : 'iOS';
+    if (lower.includes('ipad')) {
+      deviceModel = 'Apple iPad';
+      formFactor = 'Mobile';
+    } else if (lower.includes('ipod')) {
+      deviceModel = 'Apple iPod';
+      formFactor = 'Mobile';
+    } else {
+      deviceModel = 'Apple iPhone';
+      formFactor = 'Mobile';
+    }
+  } else if (lower.includes('android') || lower.includes('dalvik') || lower.includes('stagefright') || lower.includes('exoplayer') || lower.includes('androidx.media3')) {
+    const andVer = ua.match(/Android[\s/]([\d.]+)/i)?.[1];
+    os = andVer ? `Android ${andVer.split('.')[0]}` : 'Android';
+    osDetail = andVer ? `Android ${andVer}` : 'Android';
+    const buildModel = ua.match(/;\s*([^;)]+?)\s+Build\//i)?.[1]
+      || ua.match(/Android[\s/][\d.]+;\s*([^;)]+?)(?:\)|;)/i)?.[1];
+    deviceModel = buildModel ? formatAndroidModel(buildModel) : 'Android Phone';
+    formFactor = 'Mobile';
+  } else if (lower.includes('windows nt') || lower.includes('win64') || lower.includes('win32') || lower.includes('windows')) {
+    os = 'Windows';
+    const ntVer = ua.match(/Windows NT\s+([\d.]+)/i)?.[1];
+    const ntMap = { '10.0': 'Windows 10/11', '6.3': 'Windows 8.1', '6.2': 'Windows 8', '6.1': 'Windows 7' };
+    osDetail = ntMap[ntVer] || (ntVer ? `Windows NT ${ntVer}` : 'Windows');
+    deviceModel = 'Windows PC';
+    formFactor = 'Desktop';
+  } else if (lower.includes('mac os x') || lower.includes('macintosh') || lower.includes('darwin')) {
+    os = 'macOS';
+    const macVerMatch = ua.match(/Mac OS X\s+([\d_.]+)/i);
+    const macVer = macVerMatch ? macVerMatch[1].replace(/_/g, '.').split('.').slice(0, 2).join('.') : '';
+    osDetail = macVer ? `macOS ${macVer}` : 'macOS';
+    deviceModel = 'Apple Mac';
+    formFactor = 'Desktop';
+  } else if (lower.includes('cros')) {
+    os = 'ChromeOS';
+    osDetail = 'ChromeOS';
+    deviceModel = 'Chromebook';
+    formFactor = 'Desktop';
+  } else if (
+    lower.includes('sonos') || lower.includes('alexa') || lower.includes('echoshow') ||
+    lower.includes('crkey') || lower.includes('chromecast') || lower.includes('bose') ||
+    lower.includes('squeezebox') || lower.includes('heos') || lower.includes('wiim') ||
+    lower.includes('bluos') || lower.includes('musiccast') || lower.includes('roku')
+  ) {
+    os = 'Hardware / Embedded';
+    osDetail = 'Embedded Audio OS';
+    formFactor = 'Smart Speaker / TV';
+  } else if (lower.includes('linux') || lower.includes('ubuntu') || lower.includes('debian') || lower.includes('alsa') || lower.includes('pulseaudio')) {
+    os = 'Linux';
+    osDetail = lower.includes('ubuntu') ? 'Ubuntu Linux' : (lower.includes('debian') ? 'Debian Linux' : 'Linux');
+    deviceModel = 'Linux PC';
+    formFactor = 'Desktop';
+  }
+
+  return { os, osDetail, deviceModel, formFactor };
+}
+
+/**
+ * Parses an Icecast User-Agent string into structured + granular telemetry
  */
 function parseUserAgent(uaRaw) {
   const ua = String(uaRaw || 'Unknown Client').replace(/\s+/g, ' ').trim();
   const lower = ua.toLowerCase();
 
+  const baseEnv = extractOsAndDevice(ua, lower);
+
   if (lower.includes('audioaccessory5,')) {
     return {
       raw: ua,
       player: 'Apple HomePod mini',
+      playerVersion: ua.match(/AudioAccessory5,(\d+)/i)?.[1] ? `Gen ${ua.match(/AudioAccessory5,(\d+)/i)[1]}` : '',
       category: 'Smart Speaker',
       os: 'HomePod Software (audioOS)',
+      osDetail: baseEnv.osDetail,
+      deviceModel: 'Apple HomePod mini',
+      channel: 'Smart Speaker / Hi-Fi',
+      context: 'smart_speaker',
+      contextLabel: '🔊 Home Speaker / Hi-Fi',
+      formFactor: 'Smart Speaker / TV',
+      isRipper: false,
+    };
+  }
+  if (lower.includes('audioaccessory6,')) {
+    return {
+      raw: ua,
+      player: 'Apple HomePod (2nd Gen)',
+      playerVersion: '',
+      category: 'Smart Speaker',
+      os: 'HomePod Software (audioOS)',
+      osDetail: baseEnv.osDetail,
+      deviceModel: 'Apple HomePod (2nd Gen)',
+      channel: 'Smart Speaker / Hi-Fi',
+      context: 'smart_speaker',
+      contextLabel: '🔊 Home Speaker / Hi-Fi',
+      formFactor: 'Smart Speaker / TV',
       isRipper: false,
     };
   }
@@ -53,8 +178,15 @@ function parseUserAgent(uaRaw) {
     return {
       raw: ua,
       player: 'Apple HomePod',
+      playerVersion: '',
       category: 'Smart Speaker',
       os: 'HomePod Software (audioOS)',
+      osDetail: baseEnv.osDetail,
+      deviceModel: 'Apple HomePod',
+      channel: 'Smart Speaker / Hi-Fi',
+      context: 'smart_speaker',
+      contextLabel: '🔊 Home Speaker / Hi-Fi',
+      formFactor: 'Smart Speaker / TV',
       isRipper: false,
     };
   }
@@ -63,8 +195,15 @@ function parseUserAgent(uaRaw) {
     return {
       raw: ua,
       player: 'Apple Music / HomePod',
+      playerVersion: ua.match(/^music\/([\d.]+)/i)?.[1] || '',
       category: 'Smart Speaker',
       os: iosVer ? `iOS / audioOS (${iosVer})` : 'iOS / audioOS',
+      osDetail: iosVer ? `iOS / audioOS ${iosVer}` : 'iOS / audioOS',
+      deviceModel: 'Apple HomePod / iOS',
+      channel: 'Smart Speaker / Hi-Fi',
+      context: 'smart_speaker',
+      contextLabel: '🔊 Home Speaker / Hi-Fi',
+      formFactor: 'Smart Speaker / TV',
       isRipper: false,
     };
   }
@@ -72,37 +211,38 @@ function parseUserAgent(uaRaw) {
     return {
       raw: ua,
       player: 'Apple TV',
+      playerVersion: '',
       category: 'Smart Speaker',
       os: 'tvOS',
+      osDetail: 'tvOS',
+      deviceModel: 'Apple TV',
+      channel: 'Smart Speaker / Hi-Fi',
+      context: 'smart_speaker',
+      contextLabel: '🔊 Home Speaker / Hi-Fi',
+      formFactor: 'Smart Speaker / TV',
       isRipper: false,
     };
   }
 
   let player = 'Custom Audio Client';
+  let playerVersion = '';
   let category = 'Other Audio Client';
-  let os = 'Unknown';
+  let os = baseEnv.os;
+  let osDetail = baseEnv.osDetail;
+  let deviceModel = baseEnv.deviceModel;
+  let formFactor = baseEnv.formFactor;
+  let channel = 'Custom Client';
+  let context = 'other';
+  let contextLabel = '🧩 Other Audio';
   let isRipper = false;
 
-  if (lower.includes('iphone') || lower.includes('ipad') || lower.includes('ipod') || lower.includes('cpu os') || lower.includes('ios/')) {
-    os = 'iOS';
-  } else if (lower.includes('android') || lower.includes('dalvik') || lower.includes('stagefright') || lower.includes('exoplayer')) {
-    const andVer = ua.match(/Android\s+([\d.]+)/i)?.[1];
-    os = andVer ? `Android ${andVer}` : 'Android';
-  } else if (lower.includes('windows nt') || lower.includes('win64') || lower.includes('win32') || lower.includes('windows')) {
-    os = 'Windows';
-  } else if (lower.includes('mac os x') || lower.includes('macintosh') || lower.includes('darwin')) {
-    os = 'macOS';
-  } else if (lower.includes('linux') || lower.includes('ubuntu') || lower.includes('debian') || lower.includes('alsa') || lower.includes('pulseaudio')) {
-    os = 'Linux';
-  } else if (lower.includes('sonos') || lower.includes('alexa') || lower.includes('echoshow') || lower.includes('crkey') || lower.includes('chromecast') || lower.includes('bose') || lower.includes('squeezebox')) {
-    os = 'Hardware / Embedded';
-  }
-
-  // Bots, crawlers, uptime monitors, and stream monitors first (before generic Mozilla/Chrome checks)
+  // 1. Bots, crawlers, uptime monitors, and stream monitors first (before generic Mozilla/Chrome checks)
   if (lower.includes('hisbot') || lower.includes('onlineradiobox')) {
     player = 'OnlineRadioBox (ORB Bot)';
     category = 'Bot / Ripper';
     if (os === 'Unknown') os = 'Linux';
+    channel = 'Bot / Monitor';
+    formFactor = 'Bot';
     isRipper = true;
   } else if (
     lower.includes('uptimerobot') ||
@@ -122,11 +262,17 @@ function parseUserAgent(uaRaw) {
     player = probeMatch ? `${probeMatch[1]} Monitor` : 'Uptime Health Monitor';
     category = 'Bot / Ripper';
     os = 'Monitor / Probe';
+    osDetail = 'Monitor / Probe';
+    channel = 'Bot / Monitor';
+    formFactor = 'Bot';
     isRipper = true;
   } else if (lower.includes('radio-browser') || lower.includes('streamcheck') || lower.includes('icecastcheck') || lower.includes('vtuner')) {
     player = 'Directory Indexer / Stream Check';
     category = 'Bot / Ripper';
     os = 'Aggregator Bot';
+    osDetail = 'Aggregator Bot';
+    channel = 'Bot / Monitor';
+    formFactor = 'Bot';
     isRipper = true;
   } else if (
     lower.includes('claudebot') ||
@@ -150,6 +296,9 @@ function parseUserAgent(uaRaw) {
     player = botMatch ? `${botMatch[1]}` : 'Web Crawler Bot';
     category = 'Bot / Ripper';
     os = 'Crawler / Bot';
+    osDetail = 'Crawler / Bot';
+    channel = 'Bot / Monitor';
+    formFactor = 'Bot';
     isRipper = true;
   } else if (
     lower.includes('streamripper') ||
@@ -170,116 +319,480 @@ function parseUserAgent(uaRaw) {
   ) {
     player = ua.split('/')[0] || 'Stream Ripper / CLI';
     category = 'Bot / Ripper';
+    channel = 'Bot / Monitor';
+    formFactor = 'Bot';
     isRipper = true;
-  } else if (lower.includes('simpleradio') || lower.includes('com.simpleradio')) {
-    player = 'Simple Radio App';
+
+  // 2. Car / Automotive systems
+  } else if (
+    lower.includes('carplay') ||
+    lower.includes('android auto') ||
+    lower.includes('tesla') ||
+    lower.includes('automotive') ||
+    lower.includes('carplayer')
+  ) {
+    player = lower.includes('tesla')
+      ? 'Tesla In-Car Browser'
+      : (lower.includes('carplay') ? 'Apple CarPlay' : (lower.includes('android auto') ? 'Android Auto' : 'In-Car Audio'));
     category = 'Mobile / Native';
-    if (os === 'Unknown') os = 'Mobile (iOS / Android)';
+    channel = 'Car / Automotive';
+    context = 'car';
+    contextLabel = '🚗 In-Vehicle / Car';
+    formFactor = 'Car / Auto';
+    if (!deviceModel) deviceModel = player;
+
+  // 3. Social Media In-App Browsers (Facebook, Instagram, WhatsApp, TikTok, Telegram)
+  } else if (lower.includes('fban/') || lower.includes('fbav/') || lower.includes('fb_iab')) {
+    player = 'Facebook In-App';
+    playerVersion = ua.match(/FBAV\/([\d.]+)/i)?.[1]?.split('.').slice(0, 2).join('.') || '';
+    category = 'Web Browser';
+    channel = 'Social In-App';
+    context = 'social_inapp';
+    contextLabel = '💬 Social In-App';
+    if (formFactor === 'Other') formFactor = 'Mobile';
+  } else if (lower.includes('instagram')) {
+    player = 'Instagram In-App';
+    category = 'Web Browser';
+    channel = 'Social In-App';
+    context = 'social_inapp';
+    contextLabel = '💬 Social In-App';
+    if (formFactor === 'Other') formFactor = 'Mobile';
+  } else if (lower.includes('whatsapp')) {
+    player = 'WhatsApp In-App';
+    category = 'Web Browser';
+    channel = 'Social In-App';
+    context = 'social_inapp';
+    contextLabel = '💬 Social In-App';
+    if (formFactor === 'Other') formFactor = 'Mobile';
+  } else if (lower.includes('tiktok') || lower.includes('musical_ly') || lower.includes('bytedancewebview')) {
+    player = 'TikTok In-App';
+    category = 'Web Browser';
+    channel = 'Social In-App';
+    context = 'social_inapp';
+    contextLabel = '💬 Social In-App';
+    if (formFactor === 'Other') formFactor = 'Mobile';
+  } else if (lower.includes('telegram')) {
+    player = 'Telegram In-App';
+    category = 'Web Browser';
+    channel = 'Social In-App';
+    context = 'social_inapp';
+    contextLabel = '💬 Social In-App';
+    if (formFactor === 'Other') formFactor = 'Mobile';
+
+  // 4. Radio Directories & Dedicated Mobile Radio Apps
+  } else if (lower.includes('simpleradio') || lower.includes('com.simpleradio') || lower.includes('streema')) {
+    player = 'Simple Radio App';
+    playerVersion = ua.match(/SimpleRadio[/\s]([\d.]+)/i)?.[1] || '';
+    category = 'Mobile / Native';
+    if (os === 'Unknown') { os = 'Mobile (iOS / Android)'; osDetail = 'Mobile'; }
+    channel = 'Radio Directory / App';
+    context = 'mobile_app';
+    contextLabel = '📱 Mobile App / Directory';
+    formFactor = 'Mobile';
+  } else if (lower.includes('tunein')) {
+    player = 'TuneIn Radio';
+    playerVersion = ua.match(/TuneIn[^/\s]*[/\s]([\d.]+)/i)?.[1] || '';
+    category = 'Mobile / Native';
+    channel = 'Radio Directory / App';
+    context = 'mobile_app';
+    contextLabel = '📱 Mobile App / Directory';
+    if (formFactor === 'Other') formFactor = 'Mobile';
+  } else if (lower.includes('radiogarden') || lower.includes('radio garden')) {
+    player = 'Radio Garden';
+    category = 'Mobile / Native';
+    channel = 'Radio Directory / App';
+    context = 'mobile_app';
+    contextLabel = '📱 Mobile App / Directory';
+    if (formFactor === 'Other') formFactor = 'Mobile';
+  } else if (lower.includes('myradiobox') || lower.includes('my tuner') || lower.includes('mytuner')) {
+    player = 'myTuner Radio';
+    category = 'Mobile / Native';
+    channel = 'Radio Directory / App';
+    context = 'mobile_app';
+    contextLabel = '📱 Mobile App / Directory';
+    if (formFactor === 'Other') formFactor = 'Mobile';
   } else if (lower.includes('radioexpert.net') || lower.includes('radioexpert')) {
     player = 'RadioExpert.net App';
     category = 'Mobile / Native';
-  } else if (lower.includes('dalvik/')) {
-    const modelMatch = ua.match(/;\s*([^;)]+?)\s+Build\//i);
-    player = modelMatch ? `Android Audio (${modelMatch[1].trim()})` : 'Android Native Audio';
+    channel = 'Radio Directory / App';
+    context = 'mobile_app';
+    contextLabel = '📱 Mobile App / Directory';
+    if (formFactor === 'Other') formFactor = 'Mobile';
+  } else if (lower.includes('radiodroid') || lower.includes('transistor')) {
+    player = lower.includes('transistor') ? 'Transistor Radio' : 'RadioDroid';
     category = 'Mobile / Native';
-  } else if (lower.includes('vlc') || lower.includes('libvlc')) {
-    const match = ua.match(/(?:VLC|LibVLC)[/\s]([\d.]+)/i);
-    player = match ? `VLC ${match[1].split('.').slice(0, 2).join('.')}` : 'VLC Media Player';
-    category = 'Desktop Player';
-    if (os === 'Unknown') os = 'Desktop';
-  } else if (lower.includes('winamp') || lower.includes('nsplayer')) {
-    player = 'Winamp';
-    category = 'Desktop Player';
-    if (os === 'Unknown') os = 'Windows';
-  } else if (lower.includes('foobar2000')) {
-    player = 'foobar2000';
-    category = 'Desktop Player';
-    if (os === 'Unknown') os = 'Windows';
-  } else if (lower.includes('aimp')) {
-    player = 'AIMP';
-    category = 'Desktop Player';
-    if (os === 'Unknown') os = 'Windows';
-  } else if (lower.includes('musicbee')) {
-    player = 'MusicBee';
-    category = 'Desktop Player';
-    if (os === 'Unknown') os = 'Windows';
-  } else if (lower.includes('itunes')) {
-    player = 'iTunes / Apple Music';
-    category = 'Desktop Player';
-  } else if (lower.includes('mpv') || lower.includes('mplayer')) {
-    player = 'mpv / MPlayer';
-    category = 'Desktop Player';
-  } else if (lower.includes('lavf/') || lower.includes('ffmpeg')) {
-    const verMatch = ua.match(/Lavf\/([\d.]+)/i);
-    player = verMatch ? `FFmpeg / Lavf ${verMatch[1]}` : 'FFmpeg / Lavf Player';
-    category = 'Desktop Player';
-    if (os === 'Unknown') os = 'Linux / Stream';
-  } else if (lower.includes('gstreamer')) {
-    player = 'GStreamer Audio';
-    category = 'Desktop Player';
+    channel = 'Radio Directory / App';
+    context = 'mobile_app';
+    contextLabel = '📱 Mobile App / Directory';
+    formFactor = 'Mobile';
+  } else if (lower.includes('radio.net') || lower.includes('radio.de') || lower.includes('radio.ro') || lower.includes('radionet')) {
+    player = 'radio.net App';
+    category = 'Mobile / Native';
+    channel = 'Radio Directory / App';
+    context = 'mobile_app';
+    contextLabel = '📱 Mobile App / Directory';
+    if (formFactor === 'Other') formFactor = 'Mobile';
+  } else if (lower.includes('replaio')) {
+    player = 'Replaio Radio';
+    category = 'Mobile / Native';
+    channel = 'Radio Directory / App';
+    context = 'mobile_app';
+    contextLabel = '📱 Mobile App / Directory';
+    formFactor = 'Mobile';
+  } else if (lower.includes('vradio')) {
+    player = 'VRadio';
+    category = 'Mobile / Native';
+    channel = 'Radio Directory / App';
+    context = 'mobile_app';
+    contextLabel = '📱 Mobile App / Directory';
+    formFactor = 'Mobile';
+  } else if (lower.includes('pcradio')) {
+    player = 'PCRADIO';
+    category = 'Mobile / Native';
+    channel = 'Radio Directory / App';
+    context = 'mobile_app';
+    contextLabel = '📱 Mobile App / Directory';
+    if (formFactor === 'Other') formFactor = 'Mobile';
+  } else if (lower.includes('audials')) {
+    player = 'Audials Radio';
+    category = 'Mobile / Native';
+    channel = 'Radio Directory / App';
+    context = 'mobile_app';
+    contextLabel = '📱 Mobile App / Directory';
+  } else if (lower.includes('xiialive')) {
+    player = 'XiiaLive';
+    category = 'Mobile / Native';
+    channel = 'Radio Directory / App';
+    context = 'mobile_app';
+    contextLabel = '📱 Mobile App / Directory';
+    formFactor = 'Mobile';
+  } else if (lower.includes('radiofm')) {
+    player = 'Radio FM App';
+    category = 'Mobile / Native';
+    channel = 'Radio Directory / App';
+    context = 'mobile_app';
+    contextLabel = '📱 Mobile App / Directory';
+    formFactor = 'Mobile';
+  } else if (lower.includes('triode') || lower.includes('broadcasts/') || lower.includes('receiver/')) {
+    player = lower.includes('triode') ? 'Triode Radio' : (lower.includes('broadcasts/') ? 'Broadcasts App' : 'Receiver Radio');
+    category = 'Mobile / Native';
+    channel = 'Radio Directory / App';
+    context = formFactor === 'Desktop' ? 'desktop_player' : 'mobile_app';
+    contextLabel = formFactor === 'Desktop' ? '🎧 Desktop Hi-Fi Player' : '📱 Mobile App / Directory';
+
+  // 5. Smart Speakers, Network Hi-Fi & Living Room Streamers
   } else if (lower.includes('sonos')) {
     player = 'Sonos Wireless HiFi';
+    playerVersion = ua.match(/Sonos\/([\d.]+)/i)?.[1] || '';
     category = 'Smart Speaker';
     os = 'Hardware / Embedded';
+    osDetail = playerVersion ? `Sonos OS ${playerVersion}` : 'Sonos OS';
+    deviceModel = 'Sonos Speaker';
+    channel = 'Smart Speaker / Hi-Fi';
+    context = 'smart_speaker';
+    contextLabel = '🔊 Home Speaker / Hi-Fi';
+    formFactor = 'Smart Speaker / TV';
   } else if (lower.includes('airplay')) {
     player = 'Apple AirPlay / HomePod';
     category = 'Smart Speaker';
     os = 'HomePod / AirPlay';
-  } else if (lower.includes('tunein')) {
-    player = 'TuneIn Radio';
-    category = 'Mobile / Native';
-  } else if (lower.includes('radiogarden') || lower.includes('radio garden')) {
-    player = 'Radio Garden';
-    category = 'Mobile / Native';
-  } else if (lower.includes('myradiobox') || lower.includes('my tuner') || lower.includes('mytuner')) {
-    player = 'myTuner Radio';
-    category = 'Mobile / Native';
+    osDetail = 'AirPlay / audioOS';
+    deviceModel = 'Apple AirPlay Device';
+    channel = 'Smart Speaker / Hi-Fi';
+    context = 'smart_speaker';
+    contextLabel = '🔊 Home Speaker / Hi-Fi';
+    formFactor = 'Smart Speaker / TV';
   } else if (lower.includes('alexa') || lower.includes('echo')) {
     player = 'Amazon Alexa';
     category = 'Smart Speaker';
     os = 'Hardware / Embedded';
+    osDetail = 'Alexa / Fire OS';
+    deviceModel = 'Amazon Echo';
+    channel = 'Smart Speaker / Hi-Fi';
+    context = 'smart_speaker';
+    contextLabel = '🔊 Home Speaker / Hi-Fi';
+    formFactor = 'Smart Speaker / TV';
   } else if (lower.includes('crkey') || lower.includes('chromecast') || lower.includes('googlecast')) {
     player = 'Google Cast / Home';
     category = 'Smart Speaker';
     os = 'Hardware / Embedded';
+    osDetail = 'Cast OS';
+    deviceModel = 'Google Nest / Chromecast';
+    channel = 'Smart Speaker / Hi-Fi';
+    context = 'smart_speaker';
+    contextLabel = '🔊 Home Speaker / Hi-Fi';
+    formFactor = 'Smart Speaker / TV';
+  } else if (lower.includes('wiim') || lower.includes('linkplay')) {
+    player = 'WiiM / LinkPlay Hi-Fi';
+    category = 'Smart Speaker';
+    os = 'Hardware / Embedded';
+    osDetail = 'WiiM OS';
+    deviceModel = 'WiiM Streamer';
+    channel = 'Smart Speaker / Hi-Fi';
+    context = 'smart_speaker';
+    contextLabel = '🔊 Home Speaker / Hi-Fi';
+    formFactor = 'Smart Speaker / TV';
+  } else if (lower.includes('bluos') || lower.includes('bluesound')) {
+    player = 'Bluesound / BluOS';
+    category = 'Smart Speaker';
+    os = 'Hardware / Embedded';
+    osDetail = 'BluOS';
+    deviceModel = 'Bluesound Hi-Fi';
+    channel = 'Smart Speaker / Hi-Fi';
+    context = 'smart_speaker';
+    contextLabel = '🔊 Home Speaker / Hi-Fi';
+    formFactor = 'Smart Speaker / TV';
+  } else if (lower.includes('heos') || lower.includes('denon') || lower.includes('marantz')) {
+    player = 'Denon / HEOS Hi-Fi';
+    category = 'Smart Speaker';
+    os = 'Hardware / Embedded';
+    osDetail = 'HEOS';
+    deviceModel = 'Denon / Marantz AVR';
+    channel = 'Smart Speaker / Hi-Fi';
+    context = 'smart_speaker';
+    contextLabel = '🔊 Home Speaker / Hi-Fi';
+    formFactor = 'Smart Speaker / TV';
+  } else if (lower.includes('musiccast') || lower.includes('yamaha')) {
+    player = 'Yamaha MusicCast';
+    category = 'Smart Speaker';
+    os = 'Hardware / Embedded';
+    osDetail = 'MusicCast';
+    deviceModel = 'Yamaha MusicCast';
+    channel = 'Smart Speaker / Hi-Fi';
+    context = 'smart_speaker';
+    contextLabel = '🔊 Home Speaker / Hi-Fi';
+    formFactor = 'Smart Speaker / TV';
+  } else if (lower.includes('bose') || lower.includes('soundtouch')) {
+    player = 'Bose SoundTouch / Smart';
+    category = 'Smart Speaker';
+    os = 'Hardware / Embedded';
+    osDetail = 'Bose OS';
+    deviceModel = 'Bose Speaker';
+    channel = 'Smart Speaker / Hi-Fi';
+    context = 'smart_speaker';
+    contextLabel = '🔊 Home Speaker / Hi-Fi';
+    formFactor = 'Smart Speaker / TV';
+  } else if (lower.includes('squeezebox') || lower.includes('volumio') || lower.includes('moode') || lower.includes('roon') || lower.includes('kodi') || lower.includes('xbmc') || lower.includes('homeassistant')) {
+    player = lower.includes('volumio') ? 'Volumio Hi-Fi'
+      : (lower.includes('roon') ? 'Roon Audio'
+      : (lower.includes('kodi') || lower.includes('xbmc') ? 'Kodi Media Center'
+      : (lower.includes('homeassistant') ? 'Home Assistant'
+      : (lower.includes('moode') ? 'moOde Audio' : 'Squeezebox / LMS'))));
+    category = 'Smart Speaker';
+    if (os === 'Unknown') os = 'Hardware / Embedded';
+    deviceModel = player;
+    channel = 'Smart Speaker / Hi-Fi';
+    context = 'smart_speaker';
+    contextLabel = '🔊 Home Speaker / Hi-Fi';
+    formFactor = 'Smart Speaker / TV';
+
+  // 6. Dedicated Desktop Audio Players
+  } else if (lower.includes('vlc') || lower.includes('libvlc')) {
+    const match = ua.match(/(?:VLC|LibVLC)[/\s]([\d.]+)/i);
+    playerVersion = match ? match[1] : '';
+    player = match ? `VLC ${match[1].split('.').slice(0, 2).join('.')}` : 'VLC Media Player';
+    category = 'Desktop Player';
+    if (os === 'Unknown') { os = 'Desktop'; osDetail = 'Desktop'; }
+    channel = 'Desktop Player';
+    context = formFactor === 'Mobile' ? 'mobile_app' : 'desktop_player';
+    contextLabel = formFactor === 'Mobile' ? '📱 Mobile App / Directory' : '🎧 Desktop Hi-Fi Player';
+    if (formFactor === 'Other') formFactor = 'Desktop';
+  } else if (lower.includes('winamp') || lower.includes('nsplayer')) {
+    player = 'Winamp';
+    playerVersion = ua.match(/WinampMPEG\/([\d.]+)/i)?.[1] || '';
+    category = 'Desktop Player';
+    if (os === 'Unknown') { os = 'Windows'; osDetail = 'Windows'; }
+    channel = 'Desktop Player';
+    context = 'desktop_player';
+    contextLabel = '🎧 Desktop Hi-Fi Player';
+    formFactor = 'Desktop';
+  } else if (lower.includes('foobar2000')) {
+    player = 'foobar2000';
+    playerVersion = ua.match(/foobar2000\/([\d.]+)/i)?.[1] || '';
+    category = 'Desktop Player';
+    if (os === 'Unknown') { os = 'Windows'; osDetail = 'Windows'; }
+    channel = 'Desktop Player';
+    context = 'desktop_player';
+    contextLabel = '🎧 Desktop Hi-Fi Player';
+    formFactor = 'Desktop';
+  } else if (lower.includes('aimp')) {
+    player = 'AIMP';
+    playerVersion = ua.match(/AIMP[/\s]([\d.]+)/i)?.[1] || '';
+    category = 'Desktop Player';
+    if (os === 'Unknown') { os = 'Windows'; osDetail = 'Windows'; }
+    channel = 'Desktop Player';
+    context = formFactor === 'Mobile' ? 'mobile_app' : 'desktop_player';
+    contextLabel = formFactor === 'Mobile' ? '📱 Mobile App / Directory' : '🎧 Desktop Hi-Fi Player';
+    if (formFactor === 'Other') formFactor = 'Desktop';
+  } else if (lower.includes('musicbee')) {
+    player = 'MusicBee';
+    category = 'Desktop Player';
+    if (os === 'Unknown') { os = 'Windows'; osDetail = 'Windows'; }
+    channel = 'Desktop Player';
+    context = 'desktop_player';
+    contextLabel = '🎧 Desktop Hi-Fi Player';
+    formFactor = 'Desktop';
+  } else if (lower.includes('itunes')) {
+    player = 'iTunes / Apple Music';
+    playerVersion = ua.match(/iTunes\/([\d.]+)/i)?.[1] || '';
+    category = 'Desktop Player';
+    channel = 'Desktop Player';
+    context = 'desktop_player';
+    contextLabel = '🎧 Desktop Hi-Fi Player';
+    if (formFactor === 'Other') formFactor = 'Desktop';
+  } else if (lower.includes('mpv') || lower.includes('mplayer') || lower.includes('audacious') || lower.includes('radiosure') || lower.includes('tapinradio') || lower.includes('screamer')) {
+    player = lower.includes('audacious') ? 'Audacious'
+      : (lower.includes('radiosure') ? 'RadioSure'
+      : (lower.includes('tapinradio') ? 'TapinRadio'
+      : (lower.includes('screamer') ? 'Screamer Radio' : 'mpv / MPlayer')));
+    category = 'Desktop Player';
+    channel = 'Desktop Player';
+    context = 'desktop_player';
+    contextLabel = '🎧 Desktop Hi-Fi Player';
+    if (formFactor === 'Other') formFactor = 'Desktop';
+  } else if (lower.includes('lavf/') || lower.includes('ffmpeg')) {
+    const verMatch = ua.match(/Lavf\/([\d.]+)/i);
+    playerVersion = verMatch ? verMatch[1] : '';
+    player = verMatch ? `FFmpeg / Lavf ${verMatch[1]}` : 'FFmpeg / Lavf Player';
+    category = 'Desktop Player';
+    if (os === 'Unknown') { os = 'Linux / Stream'; osDetail = 'Linux / Stream'; }
+    channel = 'Desktop Player';
+    context = 'desktop_player';
+    contextLabel = '🎧 Desktop Hi-Fi Player';
+    if (formFactor === 'Other') formFactor = 'Desktop';
+  } else if (lower.includes('gstreamer')) {
+    player = 'GStreamer Audio';
+    category = 'Desktop Player';
+    channel = 'Desktop Player';
+    context = 'desktop_player';
+    contextLabel = '🎧 Desktop Hi-Fi Player';
+    if (formFactor === 'Other') formFactor = 'Desktop';
+
+  // 7. Native Mobile OS Audio Frameworks (Background / App / Lock-Screen Audio)
+  } else if (lower.includes('dalvik/')) {
+    const modelMatch = ua.match(/;\s*([^;)]+?)\s+Build\//i);
+    const niceModel = modelMatch ? formatAndroidModel(modelMatch[1]) : '';
+    if (niceModel) deviceModel = niceModel;
+    player = niceModel ? `Android Audio (${niceModel})` : 'Android Native Audio';
+    category = 'Mobile / Native';
+    channel = 'Native OS Stream';
+    context = 'mobile_app';
+    contextLabel = '📱 Mobile App / Directory';
+    formFactor = 'Mobile';
   } else if (lower.includes('applecoremedia')) {
+    playerVersion = ua.match(/AppleCoreMedia\/([\d.]+)/i)?.[1]?.split('.').slice(0, 3).join('.') || '';
     player = os === 'macOS' ? 'Apple CoreMedia (macOS)' : 'Apple CoreMedia (iOS / HomePod)';
     category = 'Mobile / Native';
-    if (os === 'Unknown') os = 'iOS / audioOS';
+    if (os === 'Unknown') { os = 'iOS / audioOS'; osDetail = 'iOS / audioOS'; }
+    channel = 'Native OS Stream';
+    context = os === 'macOS' ? 'desktop_player' : 'mobile_app';
+    contextLabel = os === 'macOS' ? '🎧 Desktop Hi-Fi Player' : '📱 Mobile App / Directory';
+    if (formFactor === 'Other') formFactor = os === 'macOS' ? 'Desktop' : 'Mobile';
   } else if (lower.includes('exoplayer') || lower.includes('stagefright') || lower.includes('androidx.media3')) {
+    playerVersion = ua.match(/(?:ExoPlayerLib|AndroidXMedia3|stagefright)\/([\d.]+)/i)?.[1] || '';
     player = 'Android ExoPlayer';
     category = 'Mobile / Native';
+    channel = 'Native OS Stream';
+    context = 'mobile_app';
+    contextLabel = '📱 Mobile App / Directory';
+    formFactor = 'Mobile';
   } else if (lower.includes('cfnetwork') && lower.includes('darwin')) {
     player = 'Apple Native Streamer';
+    playerVersion = ua.match(/CFNetwork\/([\d.]+)/i)?.[1] || '';
     category = 'Mobile / Native';
-    if (os === 'Unknown') os = 'iOS / macOS';
-  } else if (lower.includes('edg/') || lower.includes('edge/')) {
-    player = 'Microsoft Edge (Web)';
+    if (os === 'Unknown') { os = 'iOS / macOS'; osDetail = 'iOS / macOS'; }
+    channel = 'Native OS Stream';
+    context = 'mobile_app';
+    contextLabel = '📱 Mobile App / Directory';
+    if (formFactor === 'Other') formFactor = 'Mobile';
+
+  // 8. Web Browsers (Direct Web Player / Website)
+  } else if (lower.includes('samsungbrowser/')) {
+    playerVersion = ua.match(/SamsungBrowser\/([\d.]+)/i)?.[1]?.split('.')[0] || '';
+    player = 'Samsung Internet (Web)';
     category = 'Web Browser';
+    channel = 'Direct Web';
+    context = 'mobile_web';
+    contextLabel = '📲 Mobile Web';
+    formFactor = 'Mobile';
+  } else if (lower.includes('edg/') || lower.includes('edge/') || lower.includes('edga/') || lower.includes('edgios/')) {
+    playerVersion = ua.match(/Edg[a-z]*\/([\d.]+)/i)?.[1]?.split('.')[0] || '';
+    const isMob = formFactor === 'Mobile' || lower.includes('edga/') || lower.includes('edgios/') || lower.includes('mobile');
+    player = isMob ? 'Edge Mobile (Web)' : 'Microsoft Edge (Web)';
+    category = 'Web Browser';
+    channel = 'Direct Web';
+    context = isMob ? 'mobile_web' : 'desktop_web';
+    contextLabel = isMob ? '📲 Mobile Web' : '💻 Desktop Web';
+    formFactor = isMob ? 'Mobile' : 'Desktop';
   } else if (lower.includes('opr/') || lower.includes('opera')) {
-    player = 'Opera (Web)';
+    playerVersion = ua.match(/(?:OPR|Opera)\/([\d.]+)/i)?.[1]?.split('.')[0] || '';
+    const isMob = formFactor === 'Mobile' || lower.includes('mobile');
+    player = isMob ? 'Opera Mobile (Web)' : 'Opera (Web)';
     category = 'Web Browser';
-  } else if (lower.includes('firefox/')) {
-    player = 'Firefox (Web)';
+    channel = 'Direct Web';
+    context = isMob ? 'mobile_web' : 'desktop_web';
+    contextLabel = isMob ? '📲 Mobile Web' : '💻 Desktop Web';
+    formFactor = isMob ? 'Mobile' : 'Desktop';
+  } else if (lower.includes('vivaldi/')) {
+    playerVersion = ua.match(/Vivaldi\/([\d.]+)/i)?.[1]?.split('.')[0] || '';
+    player = 'Vivaldi (Web)';
     category = 'Web Browser';
-  } else if (lower.includes('chrome/') && !lower.includes('edg/')) {
-    player = os.startsWith('Android') ? 'Chrome Mobile (Web)' : 'Chrome (Web)';
+    channel = 'Direct Web';
+    context = formFactor === 'Mobile' ? 'mobile_web' : 'desktop_web';
+    contextLabel = formFactor === 'Mobile' ? '📲 Mobile Web' : '💻 Desktop Web';
+    if (formFactor === 'Other') formFactor = 'Desktop';
+  } else if (lower.includes('firefox/') || lower.includes('fxios/')) {
+    playerVersion = ua.match(/(?:Firefox|FxiOS)\/([\d.]+)/i)?.[1]?.split('.')[0] || '';
+    const isMob = formFactor === 'Mobile' || lower.includes('fxios/') || lower.includes('mobile');
+    player = isMob ? 'Firefox Mobile (Web)' : 'Firefox (Web)';
     category = 'Web Browser';
+    channel = 'Direct Web';
+    context = isMob ? 'mobile_web' : 'desktop_web';
+    contextLabel = isMob ? '📲 Mobile Web' : '💻 Desktop Web';
+    formFactor = isMob ? 'Mobile' : 'Desktop';
+  } else if ((lower.includes('chrome/') || lower.includes('crios/')) && !lower.includes('edg/')) {
+    playerVersion = ua.match(/(?:Chrome|CriOS)\/([\d.]+)/i)?.[1]?.split('.')[0] || '';
+    const isMob = os.startsWith('Android') || os === 'iOS' || lower.includes('crios/') || lower.includes('mobile');
+    player = isMob ? 'Chrome Mobile (Web)' : 'Chrome (Web)';
+    category = 'Web Browser';
+    channel = 'Direct Web';
+    context = isMob ? 'mobile_web' : 'desktop_web';
+    contextLabel = isMob ? '📲 Mobile Web' : '💻 Desktop Web';
+    formFactor = isMob ? 'Mobile' : 'Desktop';
   } else if (lower.includes('safari/') && !lower.includes('chrome/')) {
-    player = os === 'iOS' ? 'Mobile Safari (Web)' : 'Safari (Web)';
+    playerVersion = ua.match(/Version\/([\d.]+)/i)?.[1]?.split('.').slice(0, 2).join('.') || '';
+    const isMob = os === 'iOS' || lower.includes('mobile');
+    player = isMob ? 'Mobile Safari (Web)' : 'Safari (Web)';
     category = 'Web Browser';
+    channel = 'Direct Web';
+    context = isMob ? 'mobile_web' : 'desktop_web';
+    contextLabel = isMob ? '📲 Mobile Web' : '💻 Desktop Web';
+    formFactor = isMob ? 'Mobile' : 'Desktop';
   } else if (lower.includes('mozilla/')) {
+    const isMob = formFactor === 'Mobile' || lower.includes('mobile');
     player = 'HTML5 Web Player';
     category = 'Web Browser';
+    channel = 'Direct Web';
+    context = isMob ? 'mobile_web' : 'desktop_web';
+    contextLabel = isMob ? '📲 Mobile Web' : '💻 Desktop Web';
+    if (formFactor === 'Other') formFactor = isMob ? 'Mobile' : 'Desktop';
   } else if (ua.length > 0 && ua !== 'Unknown Client' && lower !== 'anonymous') {
     player = ua.split(' ')[0].slice(0, 28);
+    channel = 'Custom Client';
   }
 
   return {
     raw: ua,
     player,
+    playerVersion,
     category,
     os,
+    osDetail: osDetail || os,
+    deviceModel: deviceModel || (formFactor === 'Desktop' ? `${os} PC` : (formFactor === 'Mobile' ? `${os} Mobile` : os)),
+    channel,
+    context,
+    contextLabel,
+    formFactor,
     isRipper,
   };
 }

@@ -16,6 +16,7 @@ const {
   getTopListenerHabitSummary,
   getOverviewRotationIntelligence,
   getOriginRotationIntelligence,
+  getPlayerGranularIntelligence,
   getNewListenerRetentionSummary,
   getListenersHistoricalSummary,
   getAggregatedStats,
@@ -550,6 +551,9 @@ app.get('/api/dashboard', async (req, res) => {
     const rawOriginRange = req.query.originRangeMinutes !== undefined ? parseInt(req.query.originRangeMinutes, 10) : 10080;
     const originRangeMinutes = [0, 1440, 10080].includes(rawOriginRange) ? rawOriginRange : 10080;
     const originRotation = getOriginRotationIntelligence(originRangeMinutes, modeForHistory);
+    const rawPlayersRange = req.query.playersRangeMinutes !== undefined ? parseInt(req.query.playersRangeMinutes, 10) : 10080;
+    const playersRangeMinutes = [0, 1440, 10080].includes(rawPlayersRange) ? rawPlayersRange : 10080;
+    const playerIntelligence = getPlayerGranularIntelligence(playersRangeMinutes, modeForHistory);
 
     // Collect bot activity for dedicated bottom bot card
     const botActivity = getBotActivity(1440, modeForHistory);
@@ -692,6 +696,7 @@ app.get('/api/dashboard', async (req, res) => {
       topListenerHabits,
       overviewRotation,
       originRotation,
+      playerIntelligence,
       tagRotationSuggestions,
       listenerRetention: getNewListenerRetentionSummary(1440, modeForHistory),
       history,
@@ -801,6 +806,21 @@ app.get('/api/origin/rotation', (req, res) => {
     res.json({ ok: true, rangeMinutes, originRotation });
   } catch (err) {
     console.error('Error fetching origin rotation intelligence:', err);
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// API: Granular Players, Listening Contexts, Devices & Raw User-Agent Intelligence
+app.get('/api/players/intelligence', (req, res) => {
+  try {
+    const rawRange = req.query.range !== undefined ? parseInt(req.query.range, 10) : 10080;
+    const rangeMinutes = [0, 1440, 10080].includes(rawRange) ? rawRange : 10080;
+    const rawMode = req.query.mode || latestState.activeSourceMode || 'live';
+    const mode = rawMode === 'imported' ? 'live' : rawMode;
+    const playerIntelligence = getPlayerGranularIntelligence(rangeMinutes, mode);
+    res.json({ ok: true, rangeMinutes, playerIntelligence });
+  } catch (err) {
+    console.error('Error fetching granular player intelligence:', err);
     res.status(500).json({ ok: false, error: err.message });
   }
 });
