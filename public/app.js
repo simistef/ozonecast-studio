@@ -1891,6 +1891,10 @@
           const flag = isoToFlagEmoji(l.countryCode);
           const loc = l.city ? `${escapeHtml(l.city)}, ${escapeHtml(l.countryName || l.countryCode)}` : escapeHtml(l.countryName || l.countryCode);
           const activeDot = l.isActive ? '<span class="status-dot online" style="width:7px;height:7px;display:inline-block;border-radius:50%;background:var(--accent-emerald);margin-right:4px" title="Active live stream connection"></span>' : '';
+          const mergedIps = Array.isArray(l.ips) && l.ips.length > 1 ? l.ips : [];
+          const mergedBadge = mergedIps.length > 1
+            ? `<span class="mount-tag" style="font-size:10.5px;padding:1px 6px" title="Merged under tag &quot;${escapeHtml(l.friendlyName || '')}&quot;: ${escapeHtml(mergedIps.join(', '))}">🔗 ${mergedIps.length} IPs</span>`
+            : '';
           const namePart = l.friendlyName ? `<span style="font-weight:600;color:var(--text-primary)">${escapeHtml(l.friendlyName)}</span> <span class="mono" style="font-size:11px;color:var(--text-muted)">(${escapeHtml(l.ip)})</span>` : `<span class="mono" style="font-weight:600">${escapeHtml(l.ip)}</span>`;
 
           const risingTag = l.isRisingSuperfan
@@ -1904,6 +1908,7 @@
                 <button type="button" class="btn-dossier" data-ip="${escapeHtml(l.ip)}" style="background:none;border:none;padding:0;cursor:pointer;color:inherit;text-align:left">
                   ${namePart}
                 </button>
+                ${mergedBadge}
                 <span class="listener-badge ${escapeHtml(l.statusClass)}" title="${escapeHtml(l.statusTooltip || '')}">${escapeHtml(l.statusLabel)}</span>
                 ${risingTag}
               </div>
@@ -1942,7 +1947,7 @@
     }
 
     if (tag && kpis) {
-      tag.textContent = `${kpis.returningListenerCount ?? (topList || []).length} Repeat IPs`;
+      tag.textContent = `${kpis.returningListenerCount ?? (topList || []).length} Repeat Listeners`;
     }
 
     const sortSelect = document.getElementById('returningSortByQuickSelect');
@@ -1968,9 +1973,16 @@
           item.city && item.city !== item.countryName && !item.city.startsWith('Unresolved') && item.city !== 'Unknown City' && item.city !== 'Unknown'
             ? `${escapeHtml(item.city)}, <span style="color:var(--text-secondary)">${escapeHtml(item.countryName || item.countryCode)}</span>`
             : escapeHtml(item.countryName || item.countryCode || 'Unknown');
-        const nameBadge = item.friendlyName
-          ? `<span style="background:hsla(28,95%,56%,0.16);color:var(--accent-amber);border:1px solid hsla(28,95%,56%,0.38);border-radius:4px;padding:1px 6px;font-size:11.5px;font-weight:600">${escapeHtml(item.friendlyName)}</span>`
+        const mergedIps = Array.isArray(item.ips) && item.ips.length > 1 ? item.ips : [];
+        const mergedIpsPill = mergedIps.length > 1
+          ? `<span class="mount-tag" style="font-size:10.5px;padding:1px 6px" title="Merged under tag &quot;${escapeHtml(item.friendlyName || '')}&quot; — IPs: ${escapeHtml(mergedIps.join(', '))}">🔗 ${mergedIps.length} IPs</span>`
           : '';
+        const identityPrimaryHtml = item.friendlyName
+          ? `<button type="button" class="ip-link" data-inspect-ip="${escapeHtml(item.ip)}" style="font-family:var(--font-sans);font-weight:700;background:hsla(28,95%,56%,0.16);color:var(--accent-amber);border:1px solid hsla(28,95%,56%,0.38);border-radius:5px;padding:1px 8px;font-size:12px" title="Inspect merged listener history for ${escapeHtml(item.friendlyName)}">${escapeHtml(item.friendlyName)}</button>
+             <button type="button" class="ip-link" data-inspect-ip="${escapeHtml(item.ip)}" style="font-size:11.5px;color:var(--text-secondary)" title="Current IP for ${escapeHtml(item.friendlyName)}">${escapeHtml(item.ip)}</button>
+             ${mergedIpsPill}`
+          : `<button type="button" class="ip-link" data-inspect-ip="${escapeHtml(item.ip)}" title="Click to set friendly name or inspect history">${escapeHtml(item.ip)}</button>`;
+
         const itemBadges = getListenerBadges({
           ...item,
           allTimeRank: item.rank,
@@ -1982,10 +1994,7 @@
               <span class="mono" style="font-weight:700;font-size:13px;color:var(--accent-amber);width:22px">#${item.rank}</span>
               <div style="min-width:0">
                 <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
-                  <button type="button" class="ip-link" data-inspect-ip="${escapeHtml(item.ip)}" title="Click to set friendly name or inspect history">
-                    ${escapeHtml(item.ip)}
-                  </button>
-                  ${nameBadge}
+                  ${identityPrimaryHtml}
                   ${renderCountryFlag(item.countryCode, item.countryName, 18)}
                   <span style="font-weight:500">${locLabel}</span>
                   ${statusBadge}
@@ -2194,9 +2203,15 @@
           ? `${escapeHtml(item.city)}, <span style="color:var(--text-secondary)">${escapeHtml(item.countryName || item.countryCode)}</span>`
           : escapeHtml(item.countryName || item.countryCode || 'Unknown');
 
-      const nameBadge = item.friendlyName
-        ? `<span style="background:hsla(28,95%,56%,0.16);color:var(--accent-amber);border:1px solid hsla(28,95%,56%,0.38);border-radius:4px;padding:1px 6px;font-size:11.5px;font-weight:600">${escapeHtml(item.friendlyName)}</span>`
+      const mergedIps = Array.isArray(item.ips) && item.ips.length > 1 ? item.ips : [];
+      const mergedIpsPill = mergedIps.length > 1
+        ? `<span class="mount-tag" style="font-size:10.5px;padding:1px 6px" title="Merged under tag &quot;${escapeHtml(item.friendlyName || '')}&quot; — IPs: ${escapeHtml(mergedIps.join(', '))}">🔗 ${mergedIps.length} IPs merged</span>`
         : '';
+      const identityPrimaryHtml = item.friendlyName
+        ? `<button type="button" class="ip-link" data-inspect-ip="${escapeHtml(item.ip)}" style="font-family:var(--font-sans);font-weight:700;background:hsla(28,95%,56%,0.16);color:var(--accent-amber);border:1px solid hsla(28,95%,56%,0.38);border-radius:5px;padding:2px 8px;font-size:12.5px" title="Inspect merged listener dossier for ${escapeHtml(item.friendlyName)}">${escapeHtml(item.friendlyName)}</button>
+           <button type="button" class="ip-link" data-inspect-ip="${escapeHtml(item.ip)}" style="font-size:11.5px;color:var(--text-secondary)" title="Latest IP for ${escapeHtml(item.friendlyName)}">${escapeHtml(item.ip)}</button>
+           ${mergedIpsPill}`
+        : `<button type="button" class="ip-link" data-inspect-ip="${escapeHtml(item.ip)}" title="Inspect full listener dossier &amp; set alias">${escapeHtml(item.ip)}</button>`;
 
       const arch = item.archetype || { emoji: '📻', label: 'Regular Listener', tone: 'cyan' };
       const archetypePill = `<span class="habit-archetype-pill tone-${escapeHtml(arch.tone || 'cyan')}" title="${escapeHtml(item.sessionStyle || '')} • ${escapeHtml(item.cadenceLabel || '')}">${escapeHtml(arch.emoji || '')} ${escapeHtml(arch.label || '')}</span>`;
@@ -2214,10 +2229,7 @@
           <div class="habit-card-top">
             <div class="habit-card-identity">
               <span class="habit-rank-badge mono${badgeRankCls}">#${item.rank}</span>
-              <button type="button" class="ip-link" data-inspect-ip="${escapeHtml(item.ip)}" title="Inspect full listener dossier &amp; set alias">
-                ${escapeHtml(item.ip)}
-              </button>
-              ${nameBadge}
+              ${identityPrimaryHtml}
               ${renderCountryFlag(item.countryCode, item.countryName, 18)}
               <span style="font-weight:500;font-size:12.5px">${locLabel}</span>
               ${statusBadge}
@@ -3588,10 +3600,15 @@
         return;
       }
 
-      const { geo = {}, activeConnections = [], history = {}, friendlyName, currentTrack: liveTrack, currentTrackProgressSec: liveTrackProgressSec } = data;
+      const { geo = {}, activeConnections = [], history = {}, friendlyName, linkedIps: topLinkedIps, currentTrack: liveTrack, currentTrackProgressSec: liveTrackProgressSec } = data;
       const sum = history?.summary || {};
       const sessions = history?.sessions || [];
       const currentName = friendlyName || history?.friendlyName || '';
+      const linkedIps = Array.isArray(topLinkedIps) && topLinkedIps.length > 0
+        ? topLinkedIps
+        : (Array.isArray(history?.linkedIps) && history.linkedIps.length > 0 ? history.linkedIps : [ip]);
+      const isMergedTag = Boolean(currentName && linkedIps.length > 1);
+      const activeIpSet = new Set((activeConnections || []).map(c => c.ip));
       const isBot = Boolean(history?.isBot);
       const isCurrentlyConnected = activeConnections.length > 0;
       const currentStreamTrack = liveTrack || dashboardState?.stream?.title || '';
@@ -3628,7 +3645,27 @@
       };
       const dossierBadges = getListenerBadges(dossierListener, activeProgressSec);
 
-      title.textContent = currentName ? `${currentName} (${ip})` : `Listener Dossier — ${ip}`;
+      title.textContent = currentName
+        ? (isMergedTag ? `${currentName} (${linkedIps.length} merged IPs • ${ip})` : `${currentName} (${ip})`)
+        : `Listener Dossier — ${ip}`;
+
+      const linkedIpsBannerHtml = isMergedTag
+        ? `<div style="background:hsla(28,95%,56%,0.08);padding:10px 14px;border-radius:8px;border:1px solid hsla(28,95%,56%,0.32);display:flex;flex-direction:column;gap:6px">
+             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+               <span style="font-size:11px;font-weight:700;color:var(--accent-amber);letter-spacing:0.04em">🔗 MERGED UNDER TAG "${escapeHtml(currentName.toUpperCase())}" (${linkedIps.length} IPs)</span>
+               <span style="font-size:11px;color:var(--text-secondary)">All sessions, ranks &amp; habits combined</span>
+             </div>
+             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+               ${linkedIps.map(lip => {
+                 const isViewing = lip === ip;
+                 const isLiveIp = activeIpSet.has(lip);
+                 return `<button type="button" class="btn dossier-linked-ip-btn" data-linked-ip="${escapeHtml(lip)}" style="padding:3px 9px;font-size:11.5px;font-family:var(--font-mono);${isViewing ? 'background:var(--accent-amber-soft);border-color:var(--accent-amber);color:var(--accent-amber);font-weight:700' : 'background:var(--bg-canvas)'}" title="${isViewing ? 'Currently editing this IP' : `Switch dossier to ${lip}`}">
+                   ${isLiveIp ? '🟢 ' : ''}${escapeHtml(lip)}${isViewing ? ' (selected)' : ''}
+                 </button>`;
+               }).join('')}
+             </div>
+           </div>`
+        : '';
 
       content.innerHTML = `
         <form id="ipAliasForm" style="background:var(--bg-elevated);padding:12px 14px;border-radius:8px;border:1px solid var(--border-strong);display:flex;flex-direction:column;gap:8px">
@@ -3637,7 +3674,7 @@
             <span style="font-size:11px;color:var(--text-muted)">Saved in SQLite</span>
           </div>
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-            <input type="text" id="ipFriendlyNameInput" class="form-input" placeholder="e.g. Me, Studio Monitor, DJ Alex..." value="${escapeHtml(currentName)}" style="flex:1;min-width:180px" autocomplete="off" />
+            <input type="text" id="ipFriendlyNameInput" class="form-input" placeholder="e.g. Finu, Me, Studio Monitor, DJ Alex..." value="${escapeHtml(currentName)}" style="flex:1;min-width:180px" autocomplete="off" />
             <button type="submit" class="btn btn-primary" style="white-space:nowrap">Save Name</button>
             <button type="button" id="markAsMeBtn" class="btn" style="white-space:nowrap;background:hsla(210,100%,60%,0.15);color:hsl(210,100%,75%);border-color:hsla(210,100%,60%,0.35)" title="Mark this IP as Station Admin ('Me') so it is completely ignored in track drop-outs and detractor telemetry">👑 Mark as "Me"</button>
             ${
@@ -3652,9 +3689,11 @@
                   <span>👑</span>
                   <span><strong>Station Admin IP ("Me"):</strong> Ignored in Detractor Songs and Track Drop-Outs.</span>
                  </div>`
-              : `<div style="font-size:11px;color:var(--text-muted);margin-top:1px">Tip: Name your own IP <code>Me</code> to automatically exclude your listening sessions from track drop-outs.</div>`
+              : `<div style="font-size:11px;color:var(--text-muted);margin-top:1px">Tip: Tagging multiple IPs with the same name (e.g. <code>Finu</code>) merges all their sessions, ranks &amp; Top 10 habits under that tag. Name your own IP <code>Me</code> to exclude it.</div>`
           }
         </form>
+
+        ${linkedIpsBannerHtml}
 
         <div style="background:var(--bg-elevated);padding:10px 14px;border-radius:8px;border:1px solid var(--border-subtle);display:flex;flex-direction:column;gap:6px">
           <div style="display:flex;align-items:center;justify-content:space-between">
@@ -3711,7 +3750,7 @@
             ${geo.isp ? `<div style="font-size:11.5px;color:var(--accent-amber);margin-top:3px;font-weight:600">📡 ISP: ${escapeHtml(geo.isp)}</div>` : ''}
           </div>
           <div>
-            <div style="font-size:11px;color:var(--text-muted)">CUMULATIVE SQLITE STATS</div>
+            <div style="font-size:11px;color:var(--text-muted)">${isMergedTag ? `COMBINED TAG STATS (${linkedIps.length} IPs)` : 'CUMULATIVE SQLITE STATS'}</div>
             <div class="mono" style="font-weight:600;margin-top:2px">${sum.session_count || 1} recorded session(s)</div>
             <div class="mono" style="font-size:11.5px;color:var(--accent-emerald);margin-top:2px">
               Total Listen Time: ${formatDurationHuman(sum.total_seconds || 0)} • Active Now: ${activeConnections.length}
@@ -3720,13 +3759,13 @@
         </div>
 
         <div style="display:flex;align-items:center;justify-content:space-between;margin-top:6px">
-          <div style="font-size:12.5px;font-weight:600">Recorded Sessions &amp; Disconnect Tracks</div>
+          <div style="font-size:12.5px;font-weight:600">${isMergedTag ? `Combined Sessions Across "${escapeHtml(currentName)}"` : 'Recorded Sessions &amp; Disconnect Tracks'}</div>
           <div class="mono" style="font-size:11px;color:var(--text-muted)">${sessions.length} recorded session${sessions.length === 1 ? '' : 's'}</div>
         </div>
         <div class="dossier-sessions-list" style="display:flex;flex-direction:column;gap:8px">
           ${
             sessions.length === 0
-              ? `<div style="color:var(--text-muted);font-size:12px;padding:12px;background:var(--bg-canvas);border-radius:6px;border:1px solid var(--border-subtle);text-align:center">No stored sessions yet for this IP.</div>`
+              ? `<div style="color:var(--text-muted);font-size:12px;padding:12px;background:var(--bg-canvas);border-radius:6px;border:1px solid var(--border-subtle);text-align:center">No stored sessions yet for this listener.</div>`
               : sessions
                   .map((s, idx) => {
                     const trackText = s.last_track || 'No track metadata recorded';
@@ -3735,13 +3774,17 @@
                     const progPill = progSec > 0
                       ? `<span class="mono" style="font-size:11px;color:var(--accent-amber);background:hsla(28,95%,54%,0.14);padding:2px 7px;border-radius:3px;border:1px solid hsla(28,95%,54%,0.3);white-space:nowrap" title="Progress into song when session ended">at ${formatDurationClock(progSec)} (${formatDurationHuman(progSec)})</span>`
                       : '';
+                    const sessionIpPill = isMergedTag && s.ip
+                      ? `<span class="mono" style="font-size:10px;padding:1px 6px;border-radius:4px;background:var(--bg-surface-elevated);border:1px solid var(--border-subtle);color:var(--text-secondary)">${escapeHtml(s.ip)}</span>`
+                      : '';
                     const isOverflow = idx >= 15;
                     return `
                   <div class="event-row ${isOverflow ? 'dossier-session-overflow hidden' : ''}" style="padding:10px 14px;border-radius:6px;background:var(--bg-canvas);border:1px solid var(--border-subtle);display:flex;align-items:center;justify-content:space-between;gap:14px">
                     <div style="flex:1;min-width:0">
-                      <div style="display:flex;align-items:center;gap:6px">
+                      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
                         <span style="font-weight:600">${escapeHtml(s.player)}</span>
                         <span style="font-size:11.5px;color:var(--text-muted)">(${escapeHtml(s.os)})</span>
+                        ${sessionIpPill}
                         ${s.is_active ? '<span class="status-badge live" style="padding:1px 6px;font-size:10px">Active</span>' : ''}
                       </div>
                       <div style="display:flex;align-items:center;gap:6px;margin-top:4px;font-size:12px;flex-wrap:wrap" title="${escapeHtml(trackText)}">
@@ -3772,6 +3815,15 @@
           }
         </div>
       `;
+
+      content.querySelectorAll('.dossier-linked-ip-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const targetIp = btn.getAttribute('data-linked-ip');
+          if (targetIp && targetIp !== ip) {
+            openIpInspector(targetIp);
+          }
+        });
+      });
 
       const showAllBtn = document.getElementById('dossierShowAllSessionsBtn');
       if (showAllBtn) {

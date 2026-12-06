@@ -774,7 +774,9 @@ app.get('/api/ip/:ip', async (req, res) => {
     const geo = await resolveIpHighAccuracy(rawIp, 1500);
     const modeForHistory = latestState.activeSourceMode === 'imported' ? 'live' : (latestState.activeSourceMode || 'live');
     const history = getIpHistory(geo.ip, modeForHistory);
-    const activeMatches = (latestState.listeners || []).filter(l => l.ip === geo.ip);
+    const linkedIps = Array.isArray(history?.linkedIps) && history.linkedIps.length > 0 ? history.linkedIps : [geo.ip];
+    const linkedIpSet = new Set(linkedIps);
+    const activeMatches = (latestState.listeners || []).filter(l => linkedIpSet.has(l.ip));
     const currentTrackProgressSec = latestState.sourceMeta?.title
       ? Math.max(0, Math.floor((Date.now() - trackStartTs) / 1000))
       : 0;
@@ -782,6 +784,7 @@ app.get('/api/ip/:ip', async (req, res) => {
     res.json({
       ok: true,
       ip: geo.ip,
+      linkedIps,
       friendlyName: history?.friendlyName || '',
       notes: history?.notes || '',
       geo,

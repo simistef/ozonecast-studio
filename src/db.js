@@ -1597,8 +1597,77 @@ function setIpAlias(ip, friendlyName, notes = '') {
   return { ip: cleanIp, friendlyName: cleanName, notes: cleanNotes, updatedAt: now };
 }
 
+// Unified listener identity: when multiple IPs share the same friendly_name tag (e.g., "Finu" across dynamic ISP IPs),
+// group all their sessions & stats under that tag; untagged IPs remain keyed by IP.
+const LISTENER_IDENTITY_SQL = `CASE WHEN TRIM(COALESCE(ia.friendly_name, '')) != '' THEN 'tag:' || LOWER(TRIM(ia.friendly_name)) ELSE 'ip:' || ls.ip END`;
+
+function getTagGroupsMap() {
+  const rows = db
+    .prepare('SELECT ip, friendly_name, notes, updated_at FROM ip_aliases ORDER BY updated_at DESC')
+    .all();
+  const byTag = {};
+  for (const r of rows) {
+    const cleanName = String(r.friendly_name || '').trim();
+    if (!cleanName) continue;
+    const key = `tag:${cleanName.toLowerCase()}`;
+    if (!byTag[key]) {
+      byTag[key] = {
+        identityKey: key,
+        friendlyName: cleanName,
+        notes: r.notes || '',
+        ips: [],
+      };
+    }
+    if (!byTag[key].ips.includes(r.ip)) {
+      byTag[key].ips.push(r.ip);
+    }
+    if (!byTag[key].notes && r.notes) {
+      byTag[key].notes = r.notes;
+    }
+  }
+  return byTag;
+}
+
+function getIpsForIdentity(ip) {
+  const cleanIp = String(ip || '').trim();
+  const alias = getIpAlias(cleanIp);
+  const cleanName = String(alias?.friendlyName || '').trim();
+  if (!cleanName) {
+    return {
+      identityKey: `ip:${cleanIp}`,
+      friendlyName: '',
+      notes: alias?.notes || '',
+      ips: cleanIp ? [cleanIp] : [],
+    };
+  }
+  const normalized = cleanName.toLowerCase();
+  const rows = db
+    .prepare('SELECT ip, friendly_name, notes, updated_at FROM ip_aliases WHERE LOWER(TRIM(friendly_name)) = ? ORDER BY updated_at DESC')
+    .all(normalized);
+  const ips = [];
+  let canonicalName = cleanName;
+  let combinedNotes = alias?.notes || '';
+  for (const r of rows) {
+    if (!ips.includes(r.ip)) ips.push(r.ip);
+    if (!combinedNotes && r.notes) combinedNotes = r.notes;
+  }
+  if (rows.length > 0 && rows[0].friendly_name) {
+    canonicalName = String(rows[0].friendly_name).trim();
+  }
+  if (cleanIp && !ips.includes(cleanIp)) {
+    ips.unshift(cleanIp);
+  }
+  return {
+    identityKey: `tag:${normalized}`,
+    friendlyName: canonicalName,
+    notes: combinedNotes,
+    ips,
+  };
+}
+
 /**
  * Returns the Top N Returning Listeners ranked by cumulative connected time (or session count).
+ * Merges multiple IPs sharing the same friendly_name tag under one listener identity.
  * Excludes bots/crawlers (when returningExcludeBots is true) and listeners with average connection
  * time below returningMinAvgSec (default 60s = 1 minute).
  */
@@ -1607,102 +1676,147 @@ function getTopReturningListeners(limit = 5, sourceMode = 'live', sortBy = 'tota
   const minAvgSec = Math.max(0, Number(cfg.returningMinAvgSec ?? 60));
   const excludeBots = cfg.returningExcludeBots !== false ? 1 : 0;
   const aliases = getIpAliasesMap();
+  const tagGroups = getTagGroupsMap();
   const sortMode = sortBy === 'sessions' ? 'sessions' : (cfg.returningSortBy === 'sessions' ? 'sessions' : 'total_time');
 
   const rows = db
     .prepare(`
       SELECT
-        ip,
+        ${LISTENER_IDENTITY_SQL} as identity_key,
+        GROUP_CONCAT(DISTINCT ls.ip) as all_ips,
         COUNT(*) as session_count,
-        SUM(duration_seconds) as total_duration_seconds,
-        ROUND(AVG(duration_seconds)) as avg_duration_seconds,
-        MAX(duration_seconds) as longest_session_seconds,
-        MIN(first_seen) as first_seen,
-        MAX(last_seen) as last_seen,
-        MAX(is_active) as is_active,
-        MAX(player) as player,
-        MAX(category) as category,
-        MAX(os) as os,
-        MAX(city) as city,
-        MAX(country_code) as country_code,
-        MAX(country_name) as country_name
-      FROM listener_sessions
-      WHERE source_mode = ?
-        AND ip NOT IN (${ADMIN_IP_SUBQUERY})
+        SUM(ls.duration_seconds) as total_duration_seconds,
+        ROUND(AVG(ls.duration_seconds)) as avg_duration_seconds,
+        MAX(ls.duration_seconds) as longest_session_seconds,
+        MIN(ls.first_seen) as first_seen,
+        MAX(ls.last_seen) as last_seen,
+        MAX(ls.is_active) as is_active
+      FROM listener_sessions ls
+      LEFT JOIN ip_aliases ia ON ls.ip = ia.ip
+      WHERE ls.source_mode = ?
+        AND ls.ip NOT IN (${ADMIN_IP_SUBQUERY})
         AND (? = 0 OR (
-          category != 'Bot / Ripper'
-          AND ip NOT IN (SELECT ip FROM bot_ips)
-          AND LOWER(user_agent) NOT LIKE '%bot%'
-          AND LOWER(user_agent) NOT LIKE '%onlineradiobox%'
-          AND LOWER(user_agent) NOT LIKE '%crawler%'
-          AND LOWER(user_agent) NOT LIKE '%spider%'
-          AND LOWER(user_agent) NOT LIKE '%streamripper%'
+          ls.category != 'Bot / Ripper'
+          AND ls.ip NOT IN (SELECT ip FROM bot_ips)
+          AND LOWER(ls.user_agent) NOT LIKE '%bot%'
+          AND LOWER(ls.user_agent) NOT LIKE '%onlineradiobox%'
+          AND LOWER(ls.user_agent) NOT LIKE '%crawler%'
+          AND LOWER(ls.user_agent) NOT LIKE '%spider%'
+          AND LOWER(ls.user_agent) NOT LIKE '%streamripper%'
         ))
-      GROUP BY ip
-      HAVING AVG(duration_seconds) >= ?
-      ORDER BY 
+      GROUP BY ${LISTENER_IDENTITY_SQL}
+      HAVING AVG(ls.duration_seconds) >= ?
+      ORDER BY
         CASE WHEN ? = 'sessions' THEN session_count ELSE total_duration_seconds END DESC,
         CASE WHEN ? = 'sessions' THEN total_duration_seconds ELSE session_count END DESC
       LIMIT ?
     `)
     .all(sourceMode, excludeBots, minAvgSec, sortMode, sortMode, limit);
 
-  return rows.map((r, idx) => ({
-    rank: idx + 1,
-    ip: r.ip,
-    friendlyName: aliases[r.ip]?.friendlyName || '',
-    notes: aliases[r.ip]?.notes || '',
-    sessionCount: Number(r.session_count) || 1,
-    totalDurationSeconds: Number(r.total_duration_seconds) || 0,
-    avgDurationSeconds: Number(r.avg_duration_seconds) || 0,
-    longestSessionSeconds: Number(r.longest_session_seconds) || 0,
-    firstSeen: r.first_seen,
-    lastSeen: r.last_seen,
-    isActive: Number(r.is_active) === 1,
-    player: r.player || 'Audio Client',
-    category: r.category || 'Client',
-    os: r.os || 'Unknown',
-    city: r.city || 'Unknown',
-    countryCode: r.country_code || 'RO',
-    countryName: r.country_name || 'Romania',
-  }));
+  const latestSessionStmt = db.prepare(`
+    SELECT ip, player, category, os, city, country_code, country_name, is_active, last_seen
+    FROM listener_sessions
+    WHERE source_mode = ? AND ip = ?
+    ORDER BY is_active DESC, last_seen DESC
+    LIMIT 1
+  `);
+
+  return rows.map((r, idx) => {
+    const isTagged = String(r.identity_key || '').startsWith('tag:');
+    const tagInfo = isTagged ? tagGroups[r.identity_key] : null;
+    const rawIps = String(r.all_ips || '').split(',').map(s => s.trim()).filter(Boolean);
+    const mergedIps = Array.from(new Set([...rawIps, ...(tagInfo?.ips || [])]));
+
+    // Pick the most recent / currently active IP & its latest client/geo metadata
+    let latestMeta = null;
+    const ipOrder = [];
+    for (const candidateIp of mergedIps) {
+      const m = latestSessionStmt.get(sourceMode, candidateIp);
+      ipOrder.push({
+        ip: candidateIp,
+        isActive: m ? Number(m.is_active) : 0,
+        lastSeen: m ? Number(m.last_seen) : 0,
+        meta: m,
+      });
+    }
+    ipOrder.sort((a, b) => (b.isActive - a.isActive) || (b.lastSeen - a.lastSeen));
+    const orderedIps = ipOrder.map(x => x.ip);
+    latestMeta = ipOrder.find(x => x.meta)?.meta || null;
+    const primaryIp = orderedIps[0] || rawIps[0] || '';
+    const friendlyName = tagInfo?.friendlyName || aliases[primaryIp]?.friendlyName || '';
+    const notes = tagInfo?.notes || aliases[primaryIp]?.notes || '';
+
+    return {
+      rank: idx + 1,
+      identityKey: r.identity_key,
+      ip: primaryIp,
+      ips: orderedIps,
+      ipCount: orderedIps.length,
+      friendlyName,
+      notes,
+      sessionCount: Number(r.session_count) || 1,
+      totalDurationSeconds: Number(r.total_duration_seconds) || 0,
+      avgDurationSeconds: Number(r.avg_duration_seconds) || 0,
+      longestSessionSeconds: Number(r.longest_session_seconds) || 0,
+      firstSeen: r.first_seen,
+      lastSeen: r.last_seen,
+      isActive: Number(r.is_active) === 1,
+      player: latestMeta?.player || 'Audio Client',
+      category: latestMeta?.category || 'Client',
+      os: latestMeta?.os || 'Unknown',
+      city: latestMeta?.city || 'Unknown',
+      countryCode: latestMeta?.country_code || 'RO',
+      countryName: latestMeta?.country_name || 'Romania',
+    };
+  });
 }
 
 /**
  * Returns a summary of historical session statistics and all-time station loyalty ranks
- * for all human listeners in the specified source mode.
+ * for all human listeners in the specified source mode (merging IPs that share the same tag).
  */
 function getListenersHistoricalSummary(sourceMode = 'live') {
   try {
+    const tagGroups = getTagGroupsMap();
     const rows = db.prepare(`
       SELECT
-        ip,
+        ${LISTENER_IDENTITY_SQL} as identity_key,
+        GROUP_CONCAT(DISTINCT ls.ip) as all_ips,
         COUNT(*) as session_count,
-        SUM(duration_seconds) as total_duration_seconds,
-        MAX(duration_seconds) as longest_session_seconds,
-        MIN(first_seen) as first_seen,
-        MAX(last_seen) as last_seen,
+        SUM(ls.duration_seconds) as total_duration_seconds,
+        MAX(ls.duration_seconds) as longest_session_seconds,
+        MIN(ls.first_seen) as first_seen,
+        MAX(ls.last_seen) as last_seen,
         ROW_NUMBER() OVER (
-          ORDER BY SUM(duration_seconds) DESC, COUNT(*) DESC
+          ORDER BY SUM(ls.duration_seconds) DESC, COUNT(*) DESC
         ) as all_time_rank
-      FROM listener_sessions
-      WHERE source_mode = ?
-        AND ip NOT IN (${ADMIN_IP_SUBQUERY})
+      FROM listener_sessions ls
+      LEFT JOIN ip_aliases ia ON ls.ip = ia.ip
+      WHERE ls.source_mode = ?
+        AND ls.ip NOT IN (${ADMIN_IP_SUBQUERY})
         AND (
-          category != 'Bot / Ripper'
-          AND ip NOT IN (SELECT ip FROM bot_ips)
-          AND LOWER(user_agent) NOT LIKE '%bot%'
-          AND LOWER(user_agent) NOT LIKE '%onlineradiobox%'
-          AND LOWER(user_agent) NOT LIKE '%crawler%'
-          AND LOWER(user_agent) NOT LIKE '%spider%'
-          AND LOWER(user_agent) NOT LIKE '%streamripper%'
+          ls.category != 'Bot / Ripper'
+          AND ls.ip NOT IN (SELECT ip FROM bot_ips)
+          AND LOWER(ls.user_agent) NOT LIKE '%bot%'
+          AND LOWER(ls.user_agent) NOT LIKE '%onlineradiobox%'
+          AND LOWER(ls.user_agent) NOT LIKE '%crawler%'
+          AND LOWER(ls.user_agent) NOT LIKE '%spider%'
+          AND LOWER(ls.user_agent) NOT LIKE '%streamripper%'
         )
-      GROUP BY ip
+      GROUP BY ${LISTENER_IDENTITY_SQL}
     `).all(sourceMode);
 
     const map = {};
     for (const r of rows) {
-      map[r.ip] = {
+      const isTagged = String(r.identity_key || '').startsWith('tag:');
+      const tagIps = isTagged ? (tagGroups[r.identity_key]?.ips || []) : [];
+      const rowIps = String(r.all_ips || '').split(',').map(s => s.trim()).filter(Boolean);
+      const allIps = Array.from(new Set([...rowIps, ...tagIps]));
+
+      const summary = {
+        identityKey: r.identity_key,
+        ips: allIps,
+        ipCount: allIps.length,
         sessionCount: Number(r.session_count) || 1,
         totalDurationSeconds: Number(r.total_duration_seconds) || 0,
         longestSessionSeconds: Number(r.longest_session_seconds) || 0,
@@ -1710,6 +1824,9 @@ function getListenersHistoricalSummary(sourceMode = 'live') {
         lastSeen: Number(r.last_seen) || 0,
         allTimeRank: Number(r.all_time_rank) || null,
       };
+      for (const ip of allIps) {
+        map[ip] = summary;
+      }
     }
     return map;
   } catch (err) {
@@ -1743,21 +1860,22 @@ function getAggregatedStats(sourceMode = 'live', excludeBots = false) {
     .prepare(`
       SELECT
         COUNT(*) as total_sessions,
-        COUNT(DISTINCT ip) as unique_ips_24h,
-        COUNT(DISTINCT country_code) as unique_countries_24h,
-        AVG(duration_seconds) as avg_duration_sec,
-        SUM(duration_seconds) as total_listening_sec
-      FROM listener_sessions
-      WHERE last_seen >= ? AND source_mode = ?
-        AND ip NOT IN (${ADMIN_IP_SUBQUERY})
+        COUNT(DISTINCT ${LISTENER_IDENTITY_SQL}) as unique_ips_24h,
+        COUNT(DISTINCT ls.country_code) as unique_countries_24h,
+        AVG(ls.duration_seconds) as avg_duration_sec,
+        SUM(ls.duration_seconds) as total_listening_sec
+      FROM listener_sessions ls
+      LEFT JOIN ip_aliases ia ON ls.ip = ia.ip
+      WHERE ls.last_seen >= ? AND ls.source_mode = ?
+        AND ls.ip NOT IN (${ADMIN_IP_SUBQUERY})
         AND (? = 0 OR (
-          category != 'Bot / Ripper'
-          AND ip NOT IN (SELECT ip FROM bot_ips)
-          AND LOWER(user_agent) NOT LIKE '%bot%'
-          AND LOWER(user_agent) NOT LIKE '%onlineradiobox%'
-          AND LOWER(user_agent) NOT LIKE '%crawler%'
-          AND LOWER(user_agent) NOT LIKE '%spider%'
-          AND LOWER(user_agent) NOT LIKE '%streamripper%'
+          ls.category != 'Bot / Ripper'
+          AND ls.ip NOT IN (SELECT ip FROM bot_ips)
+          AND LOWER(ls.user_agent) NOT LIKE '%bot%'
+          AND LOWER(ls.user_agent) NOT LIKE '%onlineradiobox%'
+          AND LOWER(ls.user_agent) NOT LIKE '%crawler%'
+          AND LOWER(ls.user_agent) NOT LIKE '%spider%'
+          AND LOWER(ls.user_agent) NOT LIKE '%streamripper%'
         ))
     `)
     .get(dayAgo, sourceMode, excludeBots ? 1 : 0);
@@ -1766,21 +1884,22 @@ function getAggregatedStats(sourceMode = 'live', excludeBots = false) {
     .prepare(`
       SELECT COUNT(*) as returning_ips
       FROM (
-        SELECT ip
-        FROM listener_sessions
-        WHERE source_mode = ?
-          AND ip NOT IN (${ADMIN_IP_SUBQUERY})
+        SELECT ${LISTENER_IDENTITY_SQL} as identity_key
+        FROM listener_sessions ls
+        LEFT JOIN ip_aliases ia ON ls.ip = ia.ip
+        WHERE ls.source_mode = ?
+          AND ls.ip NOT IN (${ADMIN_IP_SUBQUERY})
           AND (? = 0 OR (
-            category != 'Bot / Ripper'
-            AND ip NOT IN (SELECT ip FROM bot_ips)
-            AND LOWER(user_agent) NOT LIKE '%bot%'
-            AND LOWER(user_agent) NOT LIKE '%onlineradiobox%'
-            AND LOWER(user_agent) NOT LIKE '%crawler%'
-            AND LOWER(user_agent) NOT LIKE '%spider%'
-            AND LOWER(user_agent) NOT LIKE '%streamripper%'
+            ls.category != 'Bot / Ripper'
+            AND ls.ip NOT IN (SELECT ip FROM bot_ips)
+            AND LOWER(ls.user_agent) NOT LIKE '%bot%'
+            AND LOWER(ls.user_agent) NOT LIKE '%onlineradiobox%'
+            AND LOWER(ls.user_agent) NOT LIKE '%crawler%'
+            AND LOWER(ls.user_agent) NOT LIKE '%spider%'
+            AND LOWER(ls.user_agent) NOT LIKE '%streamripper%'
           ))
-        GROUP BY ip
-        HAVING COUNT(*) > 1 AND AVG(duration_seconds) >= ?
+        GROUP BY ${LISTENER_IDENTITY_SQL}
+        HAVING COUNT(*) > 1 AND AVG(ls.duration_seconds) >= ?
       )
     `)
     .get(sourceMode, excludeFlag, minAvgSec);
@@ -1888,9 +2007,13 @@ function findTrackStartTs(trackName, exitTs) {
 }
 
 function getIpHistory(ip, sourceMode = 'live') {
+  const identity = getIpsForIdentity(ip);
+  const linkedIps = identity.ips.length > 0 ? identity.ips : [ip];
+  const ipPlaceholders = linkedIps.map(() => '?').join(',');
+
   const sessions = db
-    .prepare('SELECT * FROM listener_sessions WHERE ip = ? ORDER BY last_seen DESC LIMIT 50')
-    .all(ip);
+    .prepare(`SELECT * FROM listener_sessions WHERE ip IN (${ipPlaceholders}) ORDER BY last_seen DESC LIMIT 50`)
+    .all(...linkedIps);
 
   const findTrackStmt = db.prepare(`
     SELECT current_track
@@ -1924,34 +2047,53 @@ function getIpHistory(ip, sourceMode = 'live') {
         MIN(first_seen) as first_ever_seen,
         MAX(last_seen) as last_ever_seen
       FROM listener_sessions
-      WHERE ip = ?
+      WHERE ip IN (${ipPlaceholders})
     `)
-    .get(ip);
+    .get(...linkedIps);
+
+  // Order linked IPs by most recent activity (active first, then latest last_seen)
+  const ipActivityRows = db
+    .prepare(`
+      SELECT ip, MAX(is_active) as is_active, MAX(last_seen) as last_seen, COUNT(*) as sessions
+      FROM listener_sessions
+      WHERE ip IN (${ipPlaceholders})
+      GROUP BY ip
+    `)
+    .all(...linkedIps);
+  const activityByIp = new Map(ipActivityRows.map(r => [r.ip, r]));
+  const orderedLinkedIps = [...linkedIps].sort((a, b) => {
+    const ra = activityByIp.get(a);
+    const rb = activityByIp.get(b);
+    const actDiff = (Number(rb?.is_active) || 0) - (Number(ra?.is_active) || 0);
+    if (actDiff !== 0) return actDiff;
+    return (Number(rb?.last_seen) || 0) - (Number(ra?.last_seen) || 0);
+  });
 
   let allTimeRank = null;
   try {
     const rankRow = db.prepare(`
       SELECT rank FROM (
         SELECT
-          ip,
+          ${LISTENER_IDENTITY_SQL} as identity_key,
           ROW_NUMBER() OVER (
-            ORDER BY SUM(duration_seconds) DESC, COUNT(*) DESC
+            ORDER BY SUM(ls.duration_seconds) DESC, COUNT(*) DESC
           ) as rank
-        FROM listener_sessions
-        WHERE source_mode = ?
-          AND ip NOT IN (${ADMIN_IP_SUBQUERY})
+        FROM listener_sessions ls
+        LEFT JOIN ip_aliases ia ON ls.ip = ia.ip
+        WHERE ls.source_mode = ?
+          AND ls.ip NOT IN (${ADMIN_IP_SUBQUERY})
           AND (
-            category != 'Bot / Ripper'
-            AND ip NOT IN (SELECT ip FROM bot_ips)
-            AND LOWER(user_agent) NOT LIKE '%bot%'
-            AND LOWER(user_agent) NOT LIKE '%onlineradiobox%'
-            AND LOWER(user_agent) NOT LIKE '%crawler%'
-            AND LOWER(user_agent) NOT LIKE '%spider%'
-            AND LOWER(user_agent) NOT LIKE '%streamripper%'
+            ls.category != 'Bot / Ripper'
+            AND ls.ip NOT IN (SELECT ip FROM bot_ips)
+            AND LOWER(ls.user_agent) NOT LIKE '%bot%'
+            AND LOWER(ls.user_agent) NOT LIKE '%onlineradiobox%'
+            AND LOWER(ls.user_agent) NOT LIKE '%crawler%'
+            AND LOWER(ls.user_agent) NOT LIKE '%spider%'
+            AND LOWER(ls.user_agent) NOT LIKE '%streamripper%'
           )
-        GROUP BY ip
-      ) WHERE ip = ?
-    `).get(sourceMode, ip);
+        GROUP BY ${LISTENER_IDENTITY_SQL}
+      ) WHERE identity_key = ?
+    `).get(sourceMode, identity.identityKey);
     if (rankRow && rankRow.rank) {
       allTimeRank = Number(rankRow.rank);
     }
@@ -1960,9 +2102,9 @@ function getIpHistory(ip, sourceMode = 'live') {
   const enhancedSummary = {
     ...(summary || {}),
     all_time_rank: allTimeRank,
+    linked_ip_count: orderedLinkedIps.length,
   };
 
-  const alias = getIpAlias(ip);
   const isBot = isBotIp(ip);
   const mostRecent = sessions[0];
   const lastExitTrack = mostRecent?.last_track || '';
@@ -1970,8 +2112,10 @@ function getIpHistory(ip, sourceMode = 'live') {
 
   return {
     ip,
-    friendlyName: alias?.friendlyName || '',
-    notes: alias?.notes || '',
+    identityKey: identity.identityKey,
+    linkedIps: orderedLinkedIps,
+    friendlyName: identity.friendlyName || '',
+    notes: identity.notes || '',
     isBot,
     summary: enhancedSummary,
     lastExitTrack,
@@ -2361,37 +2505,48 @@ function getNewListenerRetentionSummary(rangeMinutes = 1440, sourceMode = null) 
   const now = Date.now();
   const since = rangeMinutes > 0 ? now - rangeMinutes * 60 * 1000 : 0;
   const aliases = getIpAliasesMap();
+  const tagGroups = getTagGroupsMap();
 
   try {
     const rows = db.prepare(`
       SELECT
-        ip,
+        ${LISTENER_IDENTITY_SQL} as identity_key,
+        GROUP_CONCAT(DISTINCT ls.ip) as all_ips,
         COUNT(*) as session_count,
-        SUM(duration_seconds) as total_duration_seconds,
-        MAX(duration_seconds) as longest_session_seconds,
-        MIN(first_seen) as first_seen,
-        MAX(last_seen) as last_seen,
-        MAX(is_active) as is_active,
-        MAX(city) as city,
-        MAX(country_code) as country_code,
-        MAX(country_name) as country_name,
-        MAX(player) as player,
-        MAX(os) as os,
-        MAX(category) as category
-      FROM listener_sessions
-      WHERE (last_seen >= ? OR ? = 0)
-        AND (? IS NULL OR source_mode = ?)
-        AND ip NOT IN (${ADMIN_IP_SUBQUERY})
-        AND category != 'Bot / Ripper'
-        AND ip NOT IN (SELECT ip FROM bot_ips)
-        AND LOWER(user_agent) NOT LIKE '%bot%'
-        AND LOWER(user_agent) NOT LIKE '%onlineradiobox%'
-        AND LOWER(user_agent) NOT LIKE '%crawler%'
-        AND LOWER(user_agent) NOT LIKE '%spider%'
-        AND LOWER(user_agent) NOT LIKE '%streamripper%'
-      GROUP BY ip
+        SUM(ls.duration_seconds) as total_duration_seconds,
+        MAX(ls.duration_seconds) as longest_session_seconds,
+        MIN(ls.first_seen) as first_seen,
+        MAX(ls.last_seen) as last_seen,
+        MAX(ls.is_active) as is_active,
+        MAX(ls.city) as city,
+        MAX(ls.country_code) as country_code,
+        MAX(ls.country_name) as country_name,
+        MAX(ls.player) as player,
+        MAX(ls.os) as os,
+        MAX(ls.category) as category
+      FROM listener_sessions ls
+      LEFT JOIN ip_aliases ia ON ls.ip = ia.ip
+      WHERE (ls.last_seen >= ? OR ? = 0)
+        AND (? IS NULL OR ls.source_mode = ?)
+        AND ls.ip NOT IN (${ADMIN_IP_SUBQUERY})
+        AND ls.category != 'Bot / Ripper'
+        AND ls.ip NOT IN (SELECT ip FROM bot_ips)
+        AND LOWER(ls.user_agent) NOT LIKE '%bot%'
+        AND LOWER(ls.user_agent) NOT LIKE '%onlineradiobox%'
+        AND LOWER(ls.user_agent) NOT LIKE '%crawler%'
+        AND LOWER(ls.user_agent) NOT LIKE '%spider%'
+        AND LOWER(ls.user_agent) NOT LIKE '%streamripper%'
+      GROUP BY ${LISTENER_IDENTITY_SQL}
       ORDER BY last_seen DESC
     `).all(since, since, sourceMode, sourceMode);
+
+    const latestIpStmt = db.prepare(`
+      SELECT ip, city, country_code, country_name, player, os, category, is_active, last_seen
+      FROM listener_sessions
+      WHERE ip = ? AND (? IS NULL OR source_mode = ?)
+      ORDER BY is_active DESC, last_seen DESC
+      LIMIT 1
+    `);
 
     let exploringCount = 0;
     let attractedCount = 0;
@@ -2401,6 +2556,27 @@ function getNewListenerRetentionSummary(rangeMinutes = 1440, sourceMode = null) 
     let activeCount = 0;
 
     const listeners = rows.map(r => {
+      const isTagged = String(r.identity_key || '').startsWith('tag:');
+      const tagInfo = isTagged ? tagGroups[r.identity_key] : null;
+      const rowIps = String(r.all_ips || '').split(',').map(s => s.trim()).filter(Boolean);
+      const mergedIps = Array.from(new Set([...rowIps, ...(tagInfo?.ips || [])]));
+
+      let primaryIp = rowIps[0] || mergedIps[0] || '';
+      let latestMeta = null;
+      if (mergedIps.length > 1) {
+        const ipOrder = mergedIps.map(candIp => {
+          const m = latestIpStmt.get(candIp, sourceMode, sourceMode);
+          return {
+            ip: candIp,
+            isActive: m ? Number(m.is_active) : 0,
+            lastSeen: m ? Number(m.last_seen) : 0,
+            meta: m,
+          };
+        }).sort((a, b) => (b.isActive - a.isActive) || (b.lastSeen - a.lastSeen));
+        primaryIp = ipOrder[0]?.ip || primaryIp;
+        latestMeta = ipOrder.find(x => x.meta)?.meta || null;
+      }
+
       const sessionCount = Number(r.session_count) || 1;
       const totalDurationSec = Number(r.total_duration_seconds) || 0;
       const longestSessionSec = Number(r.longest_session_seconds) || 0;
@@ -2454,9 +2630,12 @@ function getNewListenerRetentionSummary(rangeMinutes = 1440, sourceMode = null) 
       }
 
       return {
-        ip: r.ip,
-        friendlyName: aliases[r.ip]?.friendlyName || '',
-        notes: aliases[r.ip]?.notes || '',
+        identityKey: r.identity_key,
+        ip: primaryIp,
+        ips: mergedIps,
+        ipCount: mergedIps.length,
+        friendlyName: tagInfo?.friendlyName || aliases[primaryIp]?.friendlyName || '',
+        notes: tagInfo?.notes || aliases[primaryIp]?.notes || '',
         status,
         statusLabel,
         statusClass,
@@ -2469,12 +2648,12 @@ function getNewListenerRetentionSummary(rangeMinutes = 1440, sourceMode = null) 
         firstSeen: firstSeenTs,
         lastSeen: Number(r.last_seen) || 0,
         isActive,
-        city: r.city || '',
-        countryCode: r.country_code || 'UN',
-        countryName: r.country_name || 'Unknown',
-        player: r.player || 'Audio Client',
-        os: r.os || 'Unknown',
-        category: r.category || 'Client',
+        city: latestMeta?.city || r.city || '',
+        countryCode: latestMeta?.country_code || r.country_code || 'UN',
+        countryName: latestMeta?.country_name || r.country_name || 'Unknown',
+        player: latestMeta?.player || r.player || 'Audio Client',
+        os: latestMeta?.os || r.os || 'Unknown',
+        category: latestMeta?.category || r.category || 'Client',
       };
     });
 
@@ -2618,27 +2797,28 @@ function getTopListenerHabitSummary(limit = 10, sourceMode = 'live', options = {
 
   try {
     const humanFilterSql = `
-      source_mode = ?
-      AND (? = 0 OR last_seen >= ?)
-      AND ip NOT IN (${ADMIN_IP_SUBQUERY})
+      ls.source_mode = ?
+      AND (? = 0 OR ls.last_seen >= ?)
+      AND ls.ip NOT IN (${ADMIN_IP_SUBQUERY})
       AND (
-        category != 'Bot / Ripper'
-        AND ip NOT IN (SELECT ip FROM bot_ips)
-        AND LOWER(user_agent) NOT LIKE '%bot%'
-        AND LOWER(user_agent) NOT LIKE '%onlineradiobox%'
-        AND LOWER(user_agent) NOT LIKE '%crawler%'
-        AND LOWER(user_agent) NOT LIKE '%spider%'
-        AND LOWER(user_agent) NOT LIKE '%streamripper%'
+        ls.category != 'Bot / Ripper'
+        AND ls.ip NOT IN (SELECT ip FROM bot_ips)
+        AND LOWER(ls.user_agent) NOT LIKE '%bot%'
+        AND LOWER(ls.user_agent) NOT LIKE '%onlineradiobox%'
+        AND LOWER(ls.user_agent) NOT LIKE '%crawler%'
+        AND LOWER(ls.user_agent) NOT LIKE '%spider%'
+        AND LOWER(ls.user_agent) NOT LIKE '%streamripper%'
       )
     `;
 
     const stationTotalsRow = db.prepare(`
       SELECT
-        COUNT(DISTINCT ip) as total_human_listeners,
-        COALESCE(SUM(duration_seconds), 0) as total_station_seconds
-      FROM listener_sessions
+        COUNT(DISTINCT ${LISTENER_IDENTITY_SQL}) as total_human_listeners,
+        COALESCE(SUM(ls.duration_seconds), 0) as total_station_seconds
+      FROM listener_sessions ls
+      LEFT JOIN ip_aliases ia ON ls.ip = ia.ip
       WHERE ${humanFilterSql}
-        AND duration_seconds > 0
+        AND ls.duration_seconds > 0
     `).get(sourceMode, since, since);
 
     const totalHumanListeners = Number(stationTotalsRow?.total_human_listeners) || 0;
@@ -2646,19 +2826,21 @@ function getTopListenerHabitSummary(limit = 10, sourceMode = 'live', options = {
 
     const topRows = db.prepare(`
       SELECT
-        ip,
+        ${LISTENER_IDENTITY_SQL} as identity_key,
+        GROUP_CONCAT(DISTINCT ls.ip) as all_ips,
         COUNT(*) as session_count,
-        SUM(duration_seconds) as total_duration_seconds,
-        ROUND(AVG(duration_seconds)) as avg_duration_seconds,
-        MAX(duration_seconds) as longest_session_seconds,
-        MIN(duration_seconds) as shortest_session_seconds,
-        MIN(first_seen) as first_seen,
-        MAX(last_seen) as last_seen,
-        MAX(is_active) as is_active
-      FROM listener_sessions
+        SUM(ls.duration_seconds) as total_duration_seconds,
+        ROUND(AVG(ls.duration_seconds)) as avg_duration_seconds,
+        MAX(ls.duration_seconds) as longest_session_seconds,
+        MIN(ls.duration_seconds) as shortest_session_seconds,
+        MIN(ls.first_seen) as first_seen,
+        MAX(ls.last_seen) as last_seen,
+        MAX(ls.is_active) as is_active
+      FROM listener_sessions ls
+      LEFT JOIN ip_aliases ia ON ls.ip = ia.ip
       WHERE ${humanFilterSql}
-      GROUP BY ip
-      HAVING SUM(duration_seconds) > 0
+      GROUP BY ${LISTENER_IDENTITY_SQL}
+      HAVING SUM(ls.duration_seconds) > 0
       ORDER BY
         CASE WHEN ? = 'sessions' THEN session_count ELSE total_duration_seconds END DESC,
         CASE WHEN ? = 'sessions' THEN total_duration_seconds ELSE session_count END DESC
@@ -2670,32 +2852,48 @@ function getTopListenerHabitSummary(limit = 10, sourceMode = 'live', options = {
     }
 
     const aliases = getIpAliasesMap();
-    const ips = topRows.map(r => r.ip);
-    const placeholders = ips.map(() => '?').join(',');
+    const tagGroups = getTagGroupsMap();
+
+    // Collect every IP belonging to the Top 10 identities (including all IPs sharing a tag)
+    const allTopIpsSet = new Set();
+    const rowIpsMap = new Map();
+    for (const r of topRows) {
+      const isTagged = String(r.identity_key || '').startsWith('tag:');
+      const tagIps = isTagged ? (tagGroups[r.identity_key]?.ips || []) : [];
+      const rawIps = String(r.all_ips || '').split(',').map(s => s.trim()).filter(Boolean);
+      const merged = Array.from(new Set([...rawIps, ...tagIps]));
+      rowIpsMap.set(r.identity_key, merged);
+      for (const ip of merged) allTopIpsSet.add(ip);
+    }
+
+    const allTopIps = Array.from(allTopIpsSet);
+    const placeholders = allTopIps.map(() => '?').join(',');
 
     const allSessions = db.prepare(`
       SELECT
-        ip,
-        first_seen,
-        last_seen,
-        duration_seconds,
-        is_active,
-        player,
-        category,
-        os,
-        city,
-        country_code,
-        country_name
-      FROM listener_sessions
+        ${LISTENER_IDENTITY_SQL} as identity_key,
+        ls.ip,
+        ls.first_seen,
+        ls.last_seen,
+        ls.duration_seconds,
+        ls.is_active,
+        ls.player,
+        ls.category,
+        ls.os,
+        ls.city,
+        ls.country_code,
+        ls.country_name
+      FROM listener_sessions ls
+      LEFT JOIN ip_aliases ia ON ls.ip = ia.ip
       WHERE ${humanFilterSql}
-        AND ip IN (${placeholders})
-      ORDER BY first_seen ASC
-    `).all(sourceMode, since, since, ...ips);
+        AND ls.ip IN (${placeholders})
+      ORDER BY ls.first_seen ASC
+    `).all(sourceMode, since, since, ...allTopIps);
 
-    const sessionsByIp = new Map();
+    const sessionsByIdentity = new Map();
     for (const s of allSessions) {
-      if (!sessionsByIp.has(s.ip)) sessionsByIp.set(s.ip, []);
-      sessionsByIp.get(s.ip).push(s);
+      if (!sessionsByIdentity.has(s.identity_key)) sessionsByIdentity.set(s.identity_key, []);
+      sessionsByIdentity.get(s.identity_key).push(s);
     }
 
     const cohortHourlyMinutes = new Array(24).fill(0);
@@ -2708,8 +2906,29 @@ function getTopListenerHabitSummary(limit = 10, sourceMode = 'live', options = {
     let cohortActiveNowCount = 0;
 
     const listeners = topRows.map((row, idx) => {
-      const ip = row.ip;
-      const ipSessions = sessionsByIp.get(ip) || [];
+      const identityKey = row.identity_key;
+      const isTagged = String(identityKey || '').startsWith('tag:');
+      const tagInfo = isTagged ? tagGroups[identityKey] : null;
+      const ipSessions = sessionsByIdentity.get(identityKey) || [];
+
+      // Rank linked IPs by currently active first, then latest last_seen so `ip` is always the listener's current IP
+      const ipLatestMap = new Map();
+      for (const candidateIp of (rowIpsMap.get(identityKey) || [])) {
+        ipLatestMap.set(candidateIp, { isActive: 0, lastSeen: 0 });
+      }
+      for (const s of ipSessions) {
+        const cur = ipLatestMap.get(s.ip) || { isActive: 0, lastSeen: 0 };
+        cur.isActive = Math.max(cur.isActive, Number(s.is_active) || 0);
+        cur.lastSeen = Math.max(cur.lastSeen, Number(s.last_seen) || 0);
+        ipLatestMap.set(s.ip, cur);
+      }
+      const orderedIps = Array.from(ipLatestMap.entries())
+        .sort((a, b) => (b[1].isActive - a[1].isActive) || (b[1].lastSeen - a[1].lastSeen))
+        .map(entry => entry[0]);
+      const ip = orderedIps[0] || '';
+      const friendlyName = tagInfo?.friendlyName || aliases[ip]?.friendlyName || '';
+      const notes = tagInfo?.notes || aliases[ip]?.notes || '';
+
       const sessionCount = Number(row.session_count) || ipSessions.length || 1;
       const totalDurationSeconds = Number(row.total_duration_seconds) || 0;
       const avgDurationSeconds = Number(row.avg_duration_seconds) || Math.round(totalDurationSeconds / Math.max(1, sessionCount));
@@ -2804,7 +3023,7 @@ function getTopListenerHabitSummary(limit = 10, sourceMode = 'live', options = {
           cohortDeviceMap.set(player, { player, category, listeners: new Set(), durationSeconds: 0 });
         }
         const cDev = cohortDeviceMap.get(player);
-        cDev.listeners.add(ip);
+        cDev.listeners.add(identityKey);
         cDev.durationSeconds += durSec;
 
         // Pick best/latest geolocation
@@ -2959,9 +3178,12 @@ function getTopListenerHabitSummary(limit = 10, sourceMode = 'live', options = {
 
       return {
         rank: idx + 1,
+        identityKey,
         ip,
-        friendlyName: aliases[ip]?.friendlyName || '',
-        notes: aliases[ip]?.notes || '',
+        ips: orderedIps,
+        ipCount: orderedIps.length,
+        friendlyName,
+        notes,
         city: latestCity || 'Unknown',
         countryCode: latestCountryCode,
         countryName: latestCountryName,
