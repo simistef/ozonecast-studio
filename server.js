@@ -31,6 +31,10 @@ const {
   getBotIpsSet,
   isBotIp,
   setBotIp,
+  getBotUserAgents,
+  matchesCustomBotUa,
+  addBotUserAgent,
+  removeBotUserAgent,
   getBotActivity,
   BOT_CATEGORY_DEFS,
   classifyBotCategory,
@@ -143,12 +147,13 @@ function enrichListeners(rawListeners, mount = '/listen') {
     ipCounts.set(item.ip, (ipCounts.get(item.ip) || 0) + 1);
   }
   const botIps = getBotIpsSet();
+  const botUaRules = getBotUserAgents();
   const adminIps = getAdminIpsSet();
 
   return rawListeners
     .map((item, idx) => {
       let ua = parseUserAgent(item.userAgent);
-      const isManualBot = botIps.has(item.ip);
+      const isManualBot = botIps.has(item.ip) || matchesCustomBotUa(item.userAgent, ua.player, botUaRules);
       const isBot = isManualBot || ua.isRipper || ua.category === 'Bot / Ripper';
       if (isManualBot) {
         ua = {
@@ -462,29 +467,43 @@ app.get('/api/dashboard', async (req, res) => {
       await executePollCycle();
     }
     const rangeMinutes = Math.min(10080, Math.max(5, parseInt(req.query.rangeMinutes || '60', 10) || 60));
-    const excludeBots = req.query.excludeBots === '1' || req.query.excludeBots === 'true';
+    const excludeBots = req.query.excludeBots !== '0' && req.query.excludeBots !== 'false';
     const modeForHistory = latestState.activeSourceMode === 'imported' ? 'live' : latestState.activeSourceMode;
     const config = getConfig();
     const tagRotationSuggestions = getTagRotationSuggestions(modeForHistory, false);
     const ipAliases = getIpAliasesMap();
     const adminIps = getAdminIpsSet();
+    const botUserAgents = getBotUserAgents();
+    const botIpsSet = getBotIpsSet();
 
-    const allListeners = latestState.listeners || [];
-    const humanListeners = allListeners.filter(l => !l.isBot && !l.isAdmin && !adminIps.has(l.ip));
+    const allListeners = (latestState.listeners || []).map(l => {
+      const isCustomBot = botIpsSet.has(l.ip) || matchesCustomBotUa(l.userAgent, l.ua?.player, botUserAgents);
+      if (isCustomBot && !l.isBot) {
+        return {
+          ...l,
+          isBot: true,
+          isManualBot: true,
+          ua: { ...(l.ua || {}), category: 'Bot / Ripper', isRipper: true, isManualBot: true },
+        };
+      }
+      return l;
+    });
+    const nonAdminListeners = allListeners.filter(l => !l.isAdmin && !adminIps.has(l.ip));
+    const humanListeners = nonAdminListeners.filter(l => !l.isBot);
     const botListeners = allListeners.filter(l => l.isBot);
 
-    // Deduplicate human listeners by device/player:
+    // Deduplicate listeners by device/player:
     // Same IP and player/user-agent count as 1 listener,
     // unless under the same IP there are two separate players or agents.
     const deduplicatedHuman = deduplicateListenersByDevice(humanListeners);
+    const liveChartPool = excludeBots ? deduplicatedHuman : deduplicateListenersByDevice(nonAdminListeners);
 
-    // All dashboard analytics, historical charts, geographic distributions, world map pins,
-    // top-line KPIs, and time-of-day stats ALWAYS measure genuine human listeners only.
-    const breakdownsLive = computeBreakdowns(deduplicatedHuman);
-    const breakdowns24h = getHistoricalBreakdowns(1440, modeForHistory, true);
-    const breakdowns7d = getHistoricalBreakdowns(10080, modeForHistory, true);
-    const breakdownsAll = getHistoricalBreakdowns(0, modeForHistory, true);
-    const stats24h = getAggregatedStats(modeForHistory, true);
+    // Dashboard charts, distributions, map pins, and time-of-day profiles honor the global excludeBots toggle (default ON)
+    const breakdownsLive = computeBreakdowns(liveChartPool);
+    const breakdowns24h = getHistoricalBreakdowns(1440, modeForHistory, excludeBots);
+    const breakdowns7d = getHistoricalBreakdowns(10080, modeForHistory, excludeBots);
+    const breakdownsAll = getHistoricalBreakdowns(0, modeForHistory, excludeBots);
+    const stats24h = getAggregatedStats(modeForHistory, excludeBots);
 
     breakdowns24h.peak = stats24h.peak24h;
     breakdowns24h.peakTs = stats24h.peak24hTs;
@@ -498,7 +517,7 @@ app.get('/api/dashboard', async (req, res) => {
         ...breakdownsLive,
         peak: stats24h.peak24h,
         peakTs: stats24h.peak24hTs,
-        mapLocations: deduplicatedHuman.map(l => ({
+        mapLocations: liveChartPool.map(l => ({
           ip: l.ip,
           lat: l.geo?.lat ?? l.lat,
           lon: l.geo?.lon ?? l.lon,
@@ -509,7 +528,7 @@ app.get('/api/dashboard', async (req, res) => {
           category: l.ua?.category || l.category || 'Other',
           os: l.ua?.os || l.os || 'Other',
           connectedSeconds: l.connectedSeconds,
-          isBot: false,
+          isBot: Boolean(l.isBot),
           activeStreams: l.streamCount || 1,
           friendlyName: ipAliases[l.ip]?.friendlyName || '',
           geo: l.geo || {
@@ -524,7 +543,7 @@ app.get('/api/dashboard', async (req, res) => {
             player: l.player,
             category: l.category,
             os: l.os,
-            isRipper: false,
+            isRipper: Boolean(l.isBot),
           },
         })),
         detractorSongs: breakdowns24h.detractorSongs,
@@ -535,9 +554,9 @@ app.get('/api/dashboard', async (req, res) => {
       all: breakdownsAll,
     };
 
-    const history = getHistoricalSeries(rangeMinutes, modeForHistory, true);
+    const history = getHistoricalSeries(rangeMinutes, modeForHistory, excludeBots);
     const trackChanges = getHistoricalTrackChanges(rangeMinutes, modeForHistory);
-    const timeOfDay = getTimeOfDayProfile(modeForHistory, true);
+    const timeOfDay = getTimeOfDayProfile(modeForHistory, excludeBots);
     const returningSortBy = req.query.returningSortBy || config.returningSortBy || 'total_time';
     const topReturningListeners = getTopReturningListeners(5, modeForHistory, returningSortBy);
     const habitRangeMinutes = Math.max(0, parseInt(req.query.habitRangeMinutes, 10) || 0);
@@ -550,10 +569,10 @@ app.get('/api/dashboard', async (req, res) => {
     const overviewRotation = getOverviewRotationIntelligence(overviewRangeMinutes, modeForHistory);
     const rawOriginRange = req.query.originRangeMinutes !== undefined ? parseInt(req.query.originRangeMinutes, 10) : 10080;
     const originRangeMinutes = [0, 1440, 10080].includes(rawOriginRange) ? rawOriginRange : 10080;
-    const originRotation = getOriginRotationIntelligence(originRangeMinutes, modeForHistory);
+    const originRotation = getOriginRotationIntelligence(originRangeMinutes, modeForHistory, excludeBots);
     const rawPlayersRange = req.query.playersRangeMinutes !== undefined ? parseInt(req.query.playersRangeMinutes, 10) : 10080;
     const playersRangeMinutes = [0, 1440, 10080].includes(rawPlayersRange) ? rawPlayersRange : 10080;
-    const playerIntelligence = getPlayerGranularIntelligence(playersRangeMinutes, modeForHistory);
+    const playerIntelligence = getPlayerGranularIntelligence(playersRangeMinutes, modeForHistory, excludeBots);
 
     // Collect bot activity for dedicated bottom bot card
     const botActivity = getBotActivity(1440, modeForHistory);
@@ -630,7 +649,7 @@ app.get('/api/dashboard', async (req, res) => {
     res.json({
       ok: true,
       timestamp: latestState.lastUpdatedTs,
-      excludeBots: true,
+      excludeBots,
       connection: {
         activeSourceMode: latestState.activeSourceMode,
         configuredMode: latestState.configuredMode,
@@ -644,27 +663,27 @@ app.get('/api/dashboard', async (req, res) => {
       },
       stream: latestState.sourceMeta,
       kpis: {
-        currentListeners: deduplicatedHuman.length,
+        currentListeners: liveChartPool.length,
         totalListenersRaw: allListeners.length,
         humanListenersCount: deduplicatedHuman.length,
         humanStreamsCount: humanListeners.length,
-        totalStreams: humanListeners.length,
+        totalStreams: excludeBots ? humanListeners.length : nonAdminListeners.length,
         botListenersCount: botListeners.length,
-        excludeBots: true,
-        reportedListeners: deduplicatedHuman.length,
+        excludeBots,
+        reportedListeners: liveChartPool.length,
         uniqueIps: breakdownsLive.uniqueIps,
-        duplicateConnections: Math.max(0, humanListeners.length - deduplicatedHuman.length),
+        duplicateConnections: Math.max(0, (excludeBots ? humanListeners.length : nonAdminListeners.length) - liveChartPool.length),
         avgSessionDurationSec: breakdownsLive.avgSessionDurationSec,
         medianSessionDurationSec: breakdownsLive.medianSessionDurationSec,
         p90SessionDurationSec: breakdownsLive.p90SessionDurationSec,
         longestSessionSec: breakdownsLive.longestSessionSec,
         shortestSessionSec: breakdownsLive.shortestSessionSec,
         totalActiveListeningHours: breakdownsLive.totalActiveListeningHours,
-        peak24h: Math.max(stats24h.peak24h, deduplicatedHuman.length),
+        peak24h: Math.max(stats24h.peak24h, liveChartPool.length),
         peak24hTs: stats24h.peak24hTs,
-        peak7d: Math.max(stats24h.peak7d || stats24h.peak24h, deduplicatedHuman.length),
+        peak7d: Math.max(stats24h.peak7d || stats24h.peak24h, liveChartPool.length),
         peak7dTs: stats24h.peak7dTs || stats24h.peak24hTs,
-        allTimePeak: Math.max(stats24h.allTimePeak, deduplicatedHuman.length),
+        allTimePeak: Math.max(stats24h.allTimePeak, liveChartPool.length),
         allTimePeakTs: stats24h.allTimePeakTs || stats24h.peak24hTs,
         totalSessions24h: stats24h.totalSessions24h,
         uniqueIps24h: Math.max(stats24h.uniqueIps24h, breakdownsLive.uniqueIps),
@@ -673,13 +692,14 @@ app.get('/api/dashboard', async (req, res) => {
         returningListenerCount: stats24h.returningListenerCount,
         returningMinAvgSec: config.returningMinAvgSec ?? 60,
         returningSortBy: config.returningSortBy || returningSortBy || 'total_time',
-        returningExcludeBots: true,
+        returningExcludeBots: excludeBots,
         maxCapacity: latestState.sourceMeta.maxListeners || config.maxListenersCapacity || 500,
       },
       listeners: listenersWithAliases,
       listenersSummary,
       ipAliases,
       botActivity,
+      botUserAgents,
       breakdowns: {
         countries: breakdownsLive.countries,
         cities: breakdownsLive.cities,
@@ -689,8 +709,8 @@ app.get('/api/dashboard', async (req, res) => {
         durationBuckets: breakdownsLive.durationBuckets,
       },
       breakdownsByPeriod,
-      detractorSongs: breakdowns24h.detractorSongs || getDetractorSongs(1440, modeForHistory, true, 10),
-      detractorSummary: breakdowns24h.detractorSummary || getDetractorSummary(1440, modeForHistory, true),
+      detractorSongs: breakdowns24h.detractorSongs || getDetractorSongs(1440, modeForHistory, excludeBots, 10),
+      detractorSummary: breakdowns24h.detractorSummary || getDetractorSummary(1440, modeForHistory, excludeBots),
       timeOfDay,
       topReturningListeners,
       topListenerHabits,
@@ -748,9 +768,10 @@ app.post('/api/detractor-songs/unignore', (req, res) => {
 // API: Time-of-Day Audience Profile & Day-of-Week Breakdown
 app.get('/api/time-of-day', (req, res) => {
   const day = req.query.day || 'all';
+  const excludeBots = req.query.excludeBots !== '0' && req.query.excludeBots !== 'false';
   const mode = latestState.activeSourceMode === 'imported' ? 'live' : latestState.activeSourceMode;
-  const profile = getTimeOfDayProfile(mode, true, day);
-  res.json({ ok: true, excludeBots: true, activeDay: day, profile });
+  const profile = getTimeOfDayProfile(mode, excludeBots, day);
+  res.json({ ok: true, excludeBots, activeDay: day, profile });
 });
 
 // API: New Listener Retention & Conversion Breakdown
@@ -800,10 +821,11 @@ app.get('/api/origin/rotation', (req, res) => {
   try {
     const rawRange = req.query.range !== undefined ? parseInt(req.query.range, 10) : 10080;
     const rangeMinutes = [0, 1440, 10080].includes(rawRange) ? rawRange : 10080;
+    const excludeBots = req.query.excludeBots !== '0' && req.query.excludeBots !== 'false';
     const rawMode = req.query.mode || latestState.activeSourceMode || 'live';
     const mode = rawMode === 'imported' ? 'live' : rawMode;
-    const originRotation = getOriginRotationIntelligence(rangeMinutes, mode);
-    res.json({ ok: true, rangeMinutes, originRotation });
+    const originRotation = getOriginRotationIntelligence(rangeMinutes, mode, excludeBots);
+    res.json({ ok: true, rangeMinutes, excludeBots, originRotation });
   } catch (err) {
     console.error('Error fetching origin rotation intelligence:', err);
     res.status(500).json({ ok: false, error: err.message });
@@ -815,12 +837,49 @@ app.get('/api/players/intelligence', (req, res) => {
   try {
     const rawRange = req.query.range !== undefined ? parseInt(req.query.range, 10) : 10080;
     const rangeMinutes = [0, 1440, 10080].includes(rawRange) ? rawRange : 10080;
+    const excludeBots = req.query.excludeBots !== '0' && req.query.excludeBots !== 'false';
     const rawMode = req.query.mode || latestState.activeSourceMode || 'live';
     const mode = rawMode === 'imported' ? 'live' : rawMode;
-    const playerIntelligence = getPlayerGranularIntelligence(rangeMinutes, mode);
-    res.json({ ok: true, rangeMinutes, playerIntelligence });
+    const playerIntelligence = getPlayerGranularIntelligence(rangeMinutes, mode, excludeBots);
+    res.json({ ok: true, rangeMinutes, excludeBots, playerIntelligence });
   } catch (err) {
     console.error('Error fetching granular player intelligence:', err);
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// API: Custom Bot User-Agent / Player Exclusions (global across all graphs)
+app.get('/api/bots/user-agents', (_req, res) => {
+  res.json({ ok: true, rules: getBotUserAgents() });
+});
+
+app.post('/api/bots/user-agents', (req, res) => {
+  try {
+    const pattern = String(req.body?.pattern || '').trim();
+    const matchType = ['exact', 'player', 'contains'].includes(req.body?.matchType) ? req.body.matchType : 'exact';
+    const label = String(req.body?.label || pattern).trim();
+    const reason = String(req.body?.reason || 'Excluded as Bot from graphs').trim();
+    if (!pattern) {
+      return res.status(400).json({ ok: false, error: 'Pattern is required' });
+    }
+    addBotUserAgent(pattern, matchType, label, reason);
+    res.json({ ok: true, pattern, matchType, rules: getBotUserAgents() });
+  } catch (err) {
+    console.error('Error adding bot user-agent rule:', err);
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.delete('/api/bots/user-agents', (req, res) => {
+  try {
+    const pattern = String(req.body?.pattern || req.query?.pattern || '').trim();
+    if (!pattern) {
+      return res.status(400).json({ ok: false, error: 'Pattern is required' });
+    }
+    removeBotUserAgent(pattern);
+    res.json({ ok: true, pattern, rules: getBotUserAgents() });
+  } catch (err) {
+    console.error('Error removing bot user-agent rule:', err);
     res.status(500).json({ ok: false, error: err.message });
   }
 });

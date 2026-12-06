@@ -151,6 +151,11 @@
           </button>
         </div>
         <span id="breakdownActiveScopeBadge" class="time-bound-badge live">Live Active Connections</span>
+        <label class="topbar-check-label checked" id="globalExcludeBotsWrap" title="Exclude detected bots, flagged bot IPs, and custom excluded User-Agents from all graphs across Overview, Origin, Time Slots, and Players">
+          <input type="checkbox" id="globalExcludeBotsCheckbox" checked />
+          <span class="topbar-check-indicator"></span>
+          <span class="topbar-check-text">🤖 Hide Bots</span>
+        </label>
       </div>
     </div>
   </header>
@@ -1079,7 +1084,8 @@
         <div class="ov-command-bar">
           <div class="ov-command-bar-left">
             <span id="playersIntelScopeBadge" class="time-bound-badge time-7d">📅 Past 7d Player Telemetry</span>
-            <span class="ov-command-note">Human listeners only • Re-decoded from raw User-Agent headers • Tagged IPs merged</span>
+            <span id="playersBotStatusBadge" class="kpi-subtag emerald">🤖 Bots Excluded</span>
+            <span class="ov-command-note">Re-decoded from raw User-Agent headers • Tagged IPs merged</span>
           </div>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
             <div class="segmented-tabs" id="playersIntelScopeTabs" role="tablist" aria-label="Player intelligence window">
@@ -1197,7 +1203,7 @@
                 <span>Granular Player, Device &amp; User-Agent Explorer</span>
                 <span id="playersExplorerCountBadge" class="mount-tag">0 items</span>
               </h2>
-              <div class="panel-subtitle">Inspect every app, version, phone hardware model, OS build, reconnect stability, peak clock, geography &amp; exact raw User-Agent string</div>
+              <div class="panel-subtitle">Inspect every app, version, phone hardware model, OS build, reconnect stability, peak clock, geography &amp; exact raw User-Agent string — or click 🚫 Bot to exclude any client from all graphs</div>
             </div>
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
               <input
@@ -1215,6 +1221,7 @@
             </div>
           </div>
           <div class="panel-body">
+            <div id="playersExcludedBotsBar" class="plr-excluded-bar hidden"></div>
             <div id="playersExplorerContent"></div>
           </div>
         </section>

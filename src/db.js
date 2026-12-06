@@ -103,6 +103,14 @@ db.exec(`
     created_at INTEGER NOT NULL
   );
 
+  CREATE TABLE IF NOT EXISTS bot_user_agents (
+    pattern TEXT PRIMARY KEY,
+    match_type TEXT NOT NULL DEFAULT 'exact',
+    label TEXT DEFAULT '',
+    reason TEXT DEFAULT '',
+    created_at INTEGER NOT NULL
+  );
+
   CREATE TABLE IF NOT EXISTS ip_geo_cache (
     ip TEXT PRIMARY KEY,
     country_code TEXT NOT NULL,
@@ -821,7 +829,7 @@ function getTimeOfDayProfile(sourceMode = 'live', excludeBots = false, dayFilter
 
   try {
     let sessionQuery = `
-      SELECT ip, last_seen, duration_seconds
+      SELECT ip, last_seen, duration_seconds, user_agent, player
       FROM listener_sessions
       WHERE last_seen >= ?
     `;
@@ -842,8 +850,13 @@ function getTimeOfDayProfile(sourceMode = 'live', excludeBots = false, dayFilter
       `;
     }
     sessionQuery += ` AND ip NOT IN (${ADMIN_IP_SUBQUERY})`;
+    const customBotRules = excludeBots ? getBotUserAgents() : [];
     const sRows = db.prepare(sessionQuery).all(...params);
     for (const s of sRows) {
+      if (excludeBots && customBotRules.length > 0) {
+        const p = parseUserAgent(s.user_agent);
+        if (p.isRipper || matchesCustomBotUa(s.user_agent, p.player || s.player, customBotRules)) continue;
+      }
       const dur = s.duration_seconds || 0;
       const d = new Date(s.last_seen);
       const dayIdx = d.getDay();
@@ -1030,6 +1043,7 @@ function getHistoricalBreakdowns(rangeMinutes = 1440, sourceMode = null, exclude
       COALESCE(NULLIF(ls.city, ''), igc.city, '') AS city,
       COALESCE(NULLIF(ls.lat, 0), igc.lat, 0) AS lat,
       COALESCE(NULLIF(ls.lon, 0), igc.lon, 0) AS lon,
+      ls.user_agent,
       ls.player,
       ls.category,
       ls.os,
@@ -1072,7 +1086,16 @@ function getHistoricalBreakdowns(rangeMinutes = 1440, sourceMode = null, exclude
       ))
   `;
 
-  const rows = db.prepare(query).all(since, since, sourceMode, sourceMode, excludeFlag);
+  const rawRows = db.prepare(query).all(since, since, sourceMode, sourceMode, excludeFlag);
+  const customBotRules = excludeBots ? getBotUserAgents() : [];
+  const rows = excludeBots
+    ? rawRows.filter(r => {
+        const p = parseUserAgent(r.user_agent);
+        if (p.isRipper || p.category === 'Bot / Ripper') return false;
+        if (customBotRules.length > 0 && matchesCustomBotUa(r.user_agent, p.player || r.player, customBotRules)) return false;
+        return true;
+      })
+    : rawRows;
 
   const total = rows.length || 1;
   const countryMap = new Map();
@@ -2595,6 +2618,71 @@ function setBotIp(ip, isBot, reason = '') {
     insertEventStmt.run(now, 'bot_unflag', cleanIp, '', '', '', 0, 'Removed Bot / Ripper flag', '/listen');
     return false;
   }
+}
+
+function getBotUserAgents() {
+  try {
+    const rows = db.prepare(`
+      SELECT pattern, match_type, label, reason, created_at
+      FROM bot_user_agents
+      ORDER BY created_at DESC
+    `).all();
+    return rows.map(r => ({
+      pattern: r.pattern,
+      matchType: r.match_type || 'exact',
+      label: r.label || r.pattern,
+      reason: r.reason || '',
+      createdAt: r.created_at || 0,
+    }));
+  } catch (_) {
+    return [];
+  }
+}
+
+function matchesCustomBotUa(rawUa, parsedPlayer = '', rules = null) {
+  const list = Array.isArray(rules) ? rules : getBotUserAgents();
+  if (!list || list.length === 0) return false;
+  const uaLow = String(rawUa || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const plrLow = String(parsedPlayer || '').trim().toLowerCase();
+  for (const r of list) {
+    const pat = String(r.pattern || '').trim().toLowerCase();
+    if (!pat) continue;
+    const mt = r.matchType || r.match_type || 'exact';
+    if (mt === 'player') {
+      if (plrLow && plrLow === pat) return true;
+    } else if (mt === 'contains') {
+      if (uaLow && uaLow.includes(pat)) return true;
+    } else {
+      if (uaLow && uaLow === pat) return true;
+    }
+  }
+  return false;
+}
+
+function addBotUserAgent(pattern, matchType = 'exact', label = '', reason = '') {
+  const cleanPat = String(pattern || '').replace(/\s+/g, ' ').trim();
+  if (!cleanPat) return false;
+  const safeType = ['exact', 'player', 'contains'].includes(matchType) ? matchType : 'exact';
+  const cleanLabel = String(label || cleanPat).trim().slice(0, 120);
+  const cleanReason = String(reason || 'Marked as Bot / Excluded from graphs').trim().slice(0, 200);
+  const now = Date.now();
+  db.prepare(`
+    INSERT INTO bot_user_agents (pattern, match_type, label, reason, created_at)
+    VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(pattern) DO UPDATE SET
+      match_type = excluded.match_type,
+      label = excluded.label,
+      reason = excluded.reason,
+      created_at = excluded.created_at
+  `).run(cleanPat, safeType, cleanLabel, cleanReason, now);
+  return true;
+}
+
+function removeBotUserAgent(pattern) {
+  const cleanPat = String(pattern || '').replace(/\s+/g, ' ').trim();
+  if (!cleanPat) return false;
+  db.prepare('DELETE FROM bot_user_agents WHERE pattern = ?').run(cleanPat);
+  return true;
 }
 
 function findTrackStartTs(trackName, exitTs) {
@@ -4188,10 +4276,13 @@ function getOverviewRotationIntelligence(rangeMinutes = 1440, sourceMode = 'live
       .filter(sp => sp.samples >= 2 || sp.isLive || sp.durationSec >= 30);
 
     // 3. Query human listener sessions in the same window (merged by tag identity)
-    const sessionRows = db.prepare(`
+    const customBotRules = getBotUserAgents();
+    const rawSessionRows = db.prepare(`
       SELECT
         ${LISTENER_IDENTITY_SQL} as identity_key,
         ls.ip,
+        ls.user_agent,
+        ls.player,
         ls.first_seen,
         ls.last_seen,
         ls.duration_seconds,
@@ -4212,6 +4303,12 @@ function getOverviewRotationIntelligence(rangeMinutes = 1440, sourceMode = 'live
         AND LOWER(ls.user_agent) NOT LIKE '%streamripper%'
         AND ls.duration_seconds >= 15
     `).all(mode, since, since);
+    const sessionRows = customBotRules.length > 0
+      ? rawSessionRows.filter(s => {
+          const p = parseUserAgent(s.user_agent);
+          return !p.isRipper && !matchesCustomBotUa(s.user_agent, p.player || s.player, customBotRules);
+        })
+      : rawSessionRows;
 
     const daypartSessions = {};
     for (const d of DAYPART_DEFS) {
@@ -4841,9 +4938,10 @@ function getOverviewRotationIntelligence(rangeMinutes = 1440, sourceMode = 'live
  *   24h station-clock activity profile, preferred 3h window, top device category, and top drop-off track)
  * - Dynamic actionable Geo-Rotation recommendations for tuning station clocks & language/energy mix
  */
-function getOriginRotationIntelligence(rangeMinutes = 10080, sourceMode = 'live') {
+function getOriginRotationIntelligence(rangeMinutes = 10080, sourceMode = 'live', excludeBots = true) {
   const safeRange = rangeMinutes === 1440 ? 1440 : (rangeMinutes === 0 ? 0 : 10080);
   const mode = sourceMode === 'imported' ? 'live' : (sourceMode || 'live');
+  const excludeFlag = excludeBots ? 1 : 0;
   const now = Date.now();
   const since = safeRange > 0 ? now - safeRange * 60 * 1000 : 0;
 
@@ -4957,10 +5055,12 @@ function getOriginRotationIntelligence(rangeMinutes = 10080, sourceMode = 'live'
       return !low.startsWith('/') && !ignoredSet.has(low);
     };
 
-    const sessions = db.prepare(`
+    const customBotRules = excludeBots ? getBotUserAgents() : [];
+    const rawSessions = db.prepare(`
       SELECT
         ${LISTENER_IDENTITY_SQL} as identity_key,
         ls.ip,
+        ls.user_agent,
         ls.country_code,
         ls.country_name,
         ls.city,
@@ -4976,15 +5076,26 @@ function getOriginRotationIntelligence(rangeMinutes = 10080, sourceMode = 'live'
       WHERE ls.source_mode = ?
         AND (? = 0 OR ls.last_seen >= ?)
         AND ls.ip NOT IN (${ADMIN_IP_SUBQUERY})
-        AND ls.category != 'Bot / Ripper'
-        AND ls.ip NOT IN (SELECT ip FROM bot_ips)
-        AND LOWER(ls.user_agent) NOT LIKE '%bot%'
-        AND LOWER(ls.user_agent) NOT LIKE '%onlineradiobox%'
-        AND LOWER(ls.user_agent) NOT LIKE '%crawler%'
-        AND LOWER(ls.user_agent) NOT LIKE '%spider%'
-        AND LOWER(ls.user_agent) NOT LIKE '%streamripper%'
+        AND (? = 0 OR (
+          ls.category != 'Bot / Ripper'
+          AND ls.ip NOT IN (SELECT ip FROM bot_ips)
+          AND LOWER(ls.user_agent) NOT LIKE '%bot%'
+          AND LOWER(ls.user_agent) NOT LIKE '%onlineradiobox%'
+          AND LOWER(ls.user_agent) NOT LIKE '%crawler%'
+          AND LOWER(ls.user_agent) NOT LIKE '%spider%'
+          AND LOWER(ls.user_agent) NOT LIKE '%streamripper%'
+        ))
         AND ls.duration_seconds >= 15
-    `).all(mode, since, since);
+    `).all(mode, since, since, excludeFlag);
+
+    const sessions = excludeBots
+      ? rawSessions.filter(s => {
+          const p = parseUserAgent(s.user_agent);
+          if (p.isRipper || p.category === 'Bot / Ripper') return false;
+          if (customBotRules.length > 0 && matchesCustomBotUa(s.user_agent, p.player || s.player, customBotRules)) return false;
+          return true;
+        })
+      : rawSessions;
 
     if (!sessions || sessions.length === 0) {
       return emptyResult;
@@ -5415,10 +5526,11 @@ function getOriginRotationIntelligence(rangeMinutes = 10080, sourceMode = 'live'
  * immediately benefit from granular device models, OS versions, radio directories,
  * smart speakers, social in-app browsers, and listening contexts.
  */
-function getPlayerGranularIntelligence(rangeMinutes = 10080, sourceMode = 'live') {
+function getPlayerGranularIntelligence(rangeMinutes = 10080, sourceMode = 'live', excludeBots = true) {
   const mode = sourceMode === 'imported' ? 'live' : (sourceMode || 'live');
   const parsedRange = Number(rangeMinutes);
   const safeRange = [0, 1440, 10080].includes(parsedRange) ? parsedRange : 10080;
+  const excludeFlag = excludeBots ? 1 : 0;
   const now = Date.now();
   const since = safeRange > 0 ? now - safeRange * 60 * 1000 : 0;
 
@@ -5464,6 +5576,12 @@ function getPlayerGranularIntelligence(rangeMinutes = 10080, sourceMode = 'live'
       emoji: '💬',
       label: 'Social In-App Browsers',
       description: 'Clicked from Facebook, Instagram, WhatsApp or TikTok (short visits)',
+    },
+    bot: {
+      key: 'bot',
+      emoji: '🤖',
+      label: 'Bots, Crawlers & Probes',
+      description: 'Automated directory indexers, rippers & uptime monitors (included only when Hide Bots is OFF)',
     },
     other: {
       key: 'other',
@@ -5579,11 +5697,14 @@ function getPlayerGranularIntelligence(rangeMinutes = 10080, sourceMode = 'live'
       return !low.startsWith('/') && !ignoredSet.has(low);
     };
 
+    const customBotRules = getBotUserAgents();
+    const botIpsSet = getBotIpsSet();
     const sessions = db.prepare(`
       SELECT
         ${LISTENER_IDENTITY_SQL} as identity_key,
         ls.ip,
         ls.user_agent,
+        ls.category,
         ls.country_code,
         ls.country_name,
         ls.city,
@@ -5597,15 +5718,17 @@ function getPlayerGranularIntelligence(rangeMinutes = 10080, sourceMode = 'live'
       WHERE ls.source_mode = ?
         AND (? = 0 OR ls.last_seen >= ?)
         AND ls.ip NOT IN (${ADMIN_IP_SUBQUERY})
-        AND ls.category != 'Bot / Ripper'
-        AND ls.ip NOT IN (SELECT ip FROM bot_ips)
-        AND LOWER(ls.user_agent) NOT LIKE '%bot%'
-        AND LOWER(ls.user_agent) NOT LIKE '%onlineradiobox%'
-        AND LOWER(ls.user_agent) NOT LIKE '%crawler%'
-        AND LOWER(ls.user_agent) NOT LIKE '%spider%'
-        AND LOWER(ls.user_agent) NOT LIKE '%streamripper%'
+        AND (? = 0 OR (
+          ls.category != 'Bot / Ripper'
+          AND ls.ip NOT IN (SELECT ip FROM bot_ips)
+          AND LOWER(ls.user_agent) NOT LIKE '%bot%'
+          AND LOWER(ls.user_agent) NOT LIKE '%onlineradiobox%'
+          AND LOWER(ls.user_agent) NOT LIKE '%crawler%'
+          AND LOWER(ls.user_agent) NOT LIKE '%spider%'
+          AND LOWER(ls.user_agent) NOT LIKE '%streamripper%'
+        ))
         AND ls.duration_seconds >= 15
-    `).all(mode, since, since);
+    `).all(mode, since, since, excludeFlag);
 
     if (!sessions || sessions.length === 0) {
       return emptyResult;
@@ -5721,7 +5844,15 @@ function getPlayerGranularIntelligence(rangeMinutes = 10080, sourceMode = 'live'
 
     for (const s of sessions) {
       const parsed = parseUserAgent(s.user_agent);
-      if (parsed.isRipper || parsed.category === 'Bot / Ripper') continue;
+      const isCustomBot = matchesCustomBotUa(s.user_agent, parsed.player, customBotRules);
+      const isSessionBot = Boolean(
+        parsed.isRipper ||
+        parsed.category === 'Bot / Ripper' ||
+        s.category === 'Bot / Ripper' ||
+        botIpsSet.has(s.ip) ||
+        isCustomBot
+      );
+      if (excludeBots && isSessionBot) continue;
 
       const durSec = Math.max(15, Number(s.duration_seconds) || 0);
       const startTs = Number(s.first_seen) || (Number(s.last_seen) - durSec * 1000);
@@ -5748,21 +5879,22 @@ function getPlayerGranularIntelligence(rangeMinutes = 10080, sourceMode = 'live'
       else otherFormSec += durSec;
 
       // Channel totals
-      if (parsed.channel === 'Radio Directory / App') directorySec += durSec;
-      else if (parsed.channel === 'Direct Web') directWebSec += durSec;
-      else if (parsed.channel === 'Native OS Stream') nativeOsSec += durSec;
-      else if (parsed.channel === 'Desktop Player') desktopPlayerSec += durSec;
-      else if (parsed.channel === 'Social In-App') socialSec += durSec;
+      const effChannel = isSessionBot ? 'Bot / Monitor' : (parsed.channel || 'Custom Client');
+      if (effChannel === 'Radio Directory / App') directorySec += durSec;
+      else if (effChannel === 'Direct Web') directWebSec += durSec;
+      else if (effChannel === 'Native OS Stream') nativeOsSec += durSec;
+      else if (effChannel === 'Desktop Player') desktopPlayerSec += durSec;
+      else if (effChannel === 'Social In-App') socialSec += durSec;
 
       // 1. Context bucket
-      const ctxKey = CONTEXT_META[parsed.context] ? parsed.context : 'other';
+      const ctxKey = isSessionBot ? 'bot' : (CONTEXT_META[parsed.context] ? parsed.context : 'other');
       if (!contextMap.has(ctxKey)) {
         contextMap.set(ctxKey, createBucket({ ...CONTEXT_META[ctxKey] }));
       }
       addToBucket(contextMap.get(ctxKey), s, parsed, durSec, startTs, cc, cn, cleanCity, cleanTrack);
 
       // 2. Channel bucket
-      const chKey = parsed.channel || 'Custom Client';
+      const chKey = effChannel;
       if (!channelMap.has(chKey)) {
         channelMap.set(chKey, createBucket({ channel: chKey }));
       }
@@ -5773,11 +5905,12 @@ function getPlayerGranularIntelligence(rangeMinutes = 10080, sourceMode = 'live'
       if (!playerMap.has(pKey)) {
         playerMap.set(pKey, createBucket({
           player: pKey,
-          category: parsed.category,
-          channel: parsed.channel,
+          category: isSessionBot ? 'Bot / Ripper' : parsed.category,
+          channel: effChannel,
           context: ctxKey,
-          contextLabel: parsed.contextLabel,
-          formFactor: parsed.formFactor,
+          contextLabel: isSessionBot ? '🤖 Bot / Probe' : parsed.contextLabel,
+          formFactor: isSessionBot ? 'Bot' : parsed.formFactor,
+          isBot: isSessionBot,
         }));
       }
       addToBucket(playerMap.get(pKey), s, parsed, durSec, startTs, cc, cn, cleanCity, cleanTrack);
@@ -5792,7 +5925,7 @@ function getPlayerGranularIntelligence(rangeMinutes = 10080, sourceMode = 'live'
           deviceModel: devModel,
           osDetail: osDet,
           os: parsed.os,
-          formFactor: parsed.formFactor,
+          formFactor: isSessionBot ? 'Bot' : parsed.formFactor,
         }));
       }
       addToBucket(deviceMap.get(devKey), s, parsed, durSec, startTs, cc, cn, cleanCity, cleanTrack);
@@ -5804,11 +5937,12 @@ function getPlayerGranularIntelligence(rangeMinutes = 10080, sourceMode = 'live'
           rawUa,
           player: parsed.player,
           playerVersion: parsed.playerVersion || '',
-          channel: parsed.channel,
-          contextLabel: parsed.contextLabel,
+          channel: effChannel,
+          contextLabel: isSessionBot ? '🤖 Bot / Probe' : parsed.contextLabel,
           deviceModel: devModel,
           osDetail: osDet,
-          formFactor: parsed.formFactor,
+          formFactor: isSessionBot ? 'Bot' : parsed.formFactor,
+          isBot: isSessionBot,
         }));
       }
       addToBucket(sigMap.get(rawUa), s, parsed, durSec, startTs, cc, cn, cleanCity, cleanTrack);
@@ -5932,7 +6066,9 @@ function getPlayerGranularIntelligence(rangeMinutes = 10080, sourceMode = 'live'
         const topOsDetail = Array.from(b.osDetails.entries()).sort((a, c) => c[1] - a[1])[0]?.[0] || '';
 
         let healthTag = { label: '📻 Steady Client', tone: 'cyan' };
-        if (s.bounceRatePct >= 45 && s.sessions >= 3) {
+        if (b.isBot) {
+          healthTag = { label: '🤖 Bot / Probe', tone: 'crimson' };
+        } else if (s.bounceRatePct >= 45 && s.sessions >= 3) {
           healthTag = { label: '⚠️ High Bounce', tone: 'crimson' };
         } else if (s.sessionsPerListener >= 2.5 && s.medianStaySec < 900 && s.sessions >= 4) {
           healthTag = { label: '🔄 Frequent Reconnects', tone: 'amber' };
@@ -5951,6 +6087,7 @@ function getPlayerGranularIntelligence(rangeMinutes = 10080, sourceMode = 'live'
           context: b.context,
           contextLabel: b.contextLabel,
           formFactor: b.formFactor,
+          isBot: Boolean(b.isBot),
           versions,
           topDeviceModel,
           topOsDetail,
@@ -5994,6 +6131,7 @@ function getPlayerGranularIntelligence(rangeMinutes = 10080, sourceMode = 'live'
           deviceModel: b.deviceModel,
           osDetail: b.osDetail,
           formFactor: b.formFactor,
+          isBot: Boolean(b.isBot),
           uniqueListeners: s.uniqueListeners,
           sessions: s.sessions,
           tlhHours: s.tlhHours,
@@ -6180,6 +6318,8 @@ function getPlayerGranularIntelligence(rangeMinutes = 10080, sourceMode = 'live'
         } : null,
       },
       recommendations: recommendations.slice(0, 4),
+      excludeBots: Boolean(excludeBots),
+      customBotRules,
       contexts,
       channels,
       players: allPlayers.slice(0, 16),
@@ -6221,6 +6361,10 @@ module.exports = {
   getBotIpsSet,
   isBotIp,
   setBotIp,
+  getBotUserAgents,
+  matchesCustomBotUa,
+  addBotUserAgent,
+  removeBotUserAgent,
   getBotActivity,
   BOT_CATEGORY_DEFS,
   classifyBotCategory,

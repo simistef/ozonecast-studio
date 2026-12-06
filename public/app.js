@@ -3,6 +3,7 @@
   let lastFetchClientTime = Date.now();
   let selectedRangeMinutes = 60;
   let excludeBotsSetting = localStorage.getItem('ozonecast_exclude_bots') === '1';
+  let graphsExcludeBots = localStorage.getItem('ozonecast_graphs_exclude_bots') !== '0'; // default true
   let dedupeListenersSetting = localStorage.getItem('ozonecast_dedupe_listeners') !== '0'; // default true
   let mapViewMode = 'europe'; // 'europe' | 'romania' | 'world'
   let geoTabMode = 'countries'; // 'countries' | 'cities'
@@ -408,7 +409,7 @@
     try {
       const habitRangeMinutes = getHabitRangeMinutes(habitScopeMode);
       const res = await fetch(
-        `/api/dashboard?rangeMinutes=${selectedRangeMinutes}&returningSortBy=${encodeURIComponent(returningSortMode)}&habitRangeMinutes=${habitRangeMinutes}&habitSortBy=${encodeURIComponent(habitSortMode)}&overviewRangeMinutes=${overviewRotationRange}&originRangeMinutes=${originRotationRange}&playersRangeMinutes=${playersIntelRange}`
+        `/api/dashboard?rangeMinutes=${selectedRangeMinutes}&returningSortBy=${encodeURIComponent(returningSortMode)}&habitRangeMinutes=${habitRangeMinutes}&habitSortBy=${encodeURIComponent(habitSortMode)}&overviewRangeMinutes=${overviewRotationRange}&originRangeMinutes=${originRotationRange}&playersRangeMinutes=${playersIntelRange}&excludeBots=${graphsExcludeBots ? 1 : 0}`
       );
       if (!res.ok) {
         console.warn(`Dashboard telemetry HTTP ${res.status}`);
@@ -867,18 +868,27 @@
       historyScopeBadge.className = selectedRangeMinutes > 1440 ? 'time-bound-badge time-7d' : 'time-bound-badge time-24h';
     }
 
+    const globalBotCb = document.getElementById('globalExcludeBotsCheckbox');
+    const globalBotWrap = document.getElementById('globalExcludeBotsWrap');
+    if (globalBotCb) globalBotCb.checked = graphsExcludeBots;
+    if (globalBotWrap) globalBotWrap.classList.toggle('checked', graphsExcludeBots);
+
     updateScopeBadges();
     const activeBreakdowns = getActiveBreakdowns() || breakdowns;
 
-    // 3. World Map & Geo Distribution (human listeners only)
+    // 3. World Map & Geo Distribution
     const svgEl = document.getElementById('worldMapSvg');
     const tooltipEl = document.getElementById('mapTooltip');
     if (window.OzoneWorldMap && svgEl) {
       let mapLocations = [];
       if (breakdownScopeMode === 'live') {
-        mapLocations = (listeners || []).filter(l => !l.isBot);
+        mapLocations = graphsExcludeBots
+          ? (listeners || []).filter(l => !l.isBot && !l.isAdmin)
+          : (listeners || []).filter(l => !l.isAdmin);
       } else if (activeBreakdowns && activeBreakdowns.mapLocations) {
-        mapLocations = activeBreakdowns.mapLocations.filter(l => !l.isBot);
+        mapLocations = graphsExcludeBots
+          ? activeBreakdowns.mapLocations.filter(l => !l.isBot)
+          : activeBreakdowns.mapLocations;
       } else {
         mapLocations = [];
       }
@@ -3000,7 +3010,7 @@
 
   async function fetchOriginRotation() {
     try {
-      const res = await fetch(`/api/origin/rotation?range=${originRotationRange}`);
+      const res = await fetch(`/api/origin/rotation?range=${originRotationRange}&excludeBots=${graphsExcludeBots ? 1 : 0}`);
       if (!res.ok) return;
       const data = await res.json();
       if (data.ok && data.originRotation) {
@@ -3017,7 +3027,28 @@
   function renderPlayersExplorer(plrData) {
     const contentEl = document.getElementById('playersExplorerContent');
     const countBadge = document.getElementById('playersExplorerCountBadge');
+    const excludedBar = document.getElementById('playersExcludedBotsBar');
     if (!contentEl || !plrData) return;
+
+    // Render custom excluded bot rules strip
+    const botRules = plrData.customBotRules || dashboardState?.botUserAgents || [];
+    if (excludedBar) {
+      if (botRules.length === 0) {
+        excludedBar.classList.add('hidden');
+        excludedBar.innerHTML = '';
+      } else {
+        excludedBar.classList.remove('hidden');
+        excludedBar.innerHTML = `
+          <span style="font-weight:700;color:var(--accent-crimson)">🚫 Excluded as Bot (${botRules.length}):</span>
+          ${botRules.map(r => `
+            <span class="plr-excluded-chip" title="${escapeHtml(r.pattern)} (${escapeHtml(r.matchType || 'exact')})">
+              <span class="plr-excluded-chip-label mono">${escapeHtml(r.label || r.pattern)}</span>
+              <button type="button" class="plr-excluded-restore" data-restore-bot-pattern="${escapeHtml(r.pattern)}" title="Restore to graphs">×</button>
+            </span>
+          `).join('')}
+        `;
+      }
+    }
 
     const q = (playersSearchQuery || '').trim().toLowerCase();
     const tab = playersExplorerTab || 'players';
@@ -3072,6 +3103,9 @@
         const dropHtml = p.topDropTrack && p.topDropTrack.track
           ? `<span class="org-market-drop" title="Top exit track on ${escapeHtml(p.player)}: ${escapeHtml(p.topDropTrack.track)}">📉 <span class="org-market-drop-title">${escapeHtml(p.topDropTrack.track)}</span></span>`
           : `<span style="color:var(--accent-emerald)">✓ No drop tracks</span>`;
+        const flagBotBtn = !p.isBot
+          ? `<button type="button" class="plr-flag-bot-btn" data-exclude-bot-pattern="${escapeHtml(p.player)}" data-exclude-bot-type="player" data-exclude-bot-label="${escapeHtml(p.player)}" title="Exclude all sessions from ${escapeHtml(p.player)} as a Bot across all graphs">🚫 Bot</button>`
+          : '';
 
         return `
           <article class="org-market-card tone-${escapeHtml(tone)}">
@@ -3089,7 +3123,10 @@
                   </div>
                 </div>
               </div>
-              <span class="org-market-tag tone-${escapeHtml(tone)}">${escapeHtml(tagLabel)}</span>
+              <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+                <span class="org-market-tag tone-${escapeHtml(tone)}">${escapeHtml(tagLabel)}</span>
+                ${flagBotBtn}
+              </div>
             </div>
 
             <div class="org-market-metrics mono">
@@ -3149,7 +3186,7 @@
       contentEl.innerHTML = `<div class="org-market-grid">${rows.map((d, idx) => {
         const tone = d.formFactor === 'Smart Speaker / TV'
           ? 'emerald'
-          : (d.formFactor === 'Mobile' ? 'amber' : 'cyan');
+          : (d.formFactor === 'Mobile' ? 'amber' : (d.formFactor === 'Bot' ? 'crimson' : 'cyan'));
         const hookColor = d.hookRatePct >= 65
           ? 'var(--accent-emerald)'
           : (d.hookRatePct >= 45 ? 'var(--accent-amber)' : 'var(--accent-crimson)');
@@ -3233,6 +3270,10 @@
       const hookColor = s.hookRatePct >= 65
         ? 'var(--accent-emerald)'
         : (s.hookRatePct >= 45 ? 'var(--accent-amber)' : 'var(--accent-crimson)');
+      const sigLabel = s.playerVersion ? `${s.player} v${s.playerVersion}` : s.player;
+      const flagSigBtn = !s.isBot
+        ? `<button type="button" class="plr-flag-bot-btn" data-exclude-bot-pattern="${escapeHtml(s.rawUa)}" data-exclude-bot-type="exact" data-exclude-bot-label="${escapeHtml(sigLabel)}" title="Exclude this exact raw User-Agent as a Bot from all graphs">🚫 Exclude UA as Bot</button>`
+        : `<span class="org-market-tag tone-crimson">🤖 Bot / Probe</span>`;
       return `
         <article class="plr-sig-row">
           <div class="plr-sig-top">
@@ -3244,8 +3285,9 @@
               <span class="plr-ver-pill">${escapeHtml(s.deviceModel)}</span>
               <span class="plr-ver-pill mono">${escapeHtml(s.osDetail)}</span>
             </div>
-            <div class="mono" style="font-size:11.5px;font-weight:700;color:var(--text-primary)">
-              ${s.tlhHours}h (${s.tlhSharePct}%)
+            <div style="display:flex;align-items:center;gap:8px">
+              <span class="mono" style="font-size:11.5px;font-weight:700;color:var(--text-primary)">${s.tlhHours}h (${s.tlhSharePct}%)</span>
+              ${flagSigBtn}
             </div>
           </div>
           <div class="plr-sig-raw mono">${escapeHtml(s.rawUa)}</div>
@@ -3280,6 +3322,12 @@
     if (scopeBadge) {
       scopeBadge.textContent = scopeMeta.badge;
       scopeBadge.className = scopeMeta.cls;
+    }
+    const botStatusBadge = document.getElementById('playersBotStatusBadge');
+    if (botStatusBadge) {
+      const botsHidden = plrData.excludeBots !== undefined ? Boolean(plrData.excludeBots) : graphsExcludeBots;
+      botStatusBadge.textContent = botsHidden ? '🤖 Bots Excluded' : '🤖 Bots Included';
+      botStatusBadge.className = botsHidden ? 'kpi-subtag emerald' : 'kpi-subtag warning';
     }
     const ctxScopeBadge = document.getElementById('playersContextScopeBadge');
     if (ctxScopeBadge) {
@@ -3460,7 +3508,7 @@
 
   async function fetchPlayersIntelligence() {
     try {
-      const res = await fetch(`/api/players/intelligence?range=${playersIntelRange}`);
+      const res = await fetch(`/api/players/intelligence?range=${playersIntelRange}&excludeBots=${graphsExcludeBots ? 1 : 0}`);
       if (!res.ok) return;
       const data = await res.json();
       if (data.ok && data.playerIntelligence) {
@@ -6227,6 +6275,80 @@
       playersSearchQuery = e.target.value || '';
       if (dashboardState?.playerIntelligence) {
         renderPlayersExplorer(dashboardState.playerIntelligence);
+      }
+    });
+
+    // Global Hide Bots in Graphs toggle (synced across Overview, Origin, Time Slots, Players)
+    const globalBotCb = document.getElementById('globalExcludeBotsCheckbox');
+    const globalBotWrap = document.getElementById('globalExcludeBotsWrap');
+    if (globalBotCb) {
+      globalBotCb.checked = graphsExcludeBots;
+      if (globalBotWrap) globalBotWrap.classList.toggle('checked', graphsExcludeBots);
+      globalBotCb.addEventListener('change', async () => {
+        graphsExcludeBots = Boolean(globalBotCb.checked);
+        localStorage.setItem('ozonecast_graphs_exclude_bots', graphsExcludeBots ? '1' : '0');
+        if (globalBotWrap) globalBotWrap.classList.toggle('checked', graphsExcludeBots);
+        showToast(graphsExcludeBots ? '🤖 Bots excluded from all graphs' : '🤖 Showing bots in graphs');
+        await fetchDashboard();
+      });
+    }
+
+    // 1-click Exclude as Bot / Restore Bot User-Agent delegation on Players Explorer
+    document.getElementById('playersExplorerPanel')?.addEventListener('click', async e => {
+      const excludeBtn = e.target.closest('[data-exclude-bot-pattern]');
+      if (excludeBtn) {
+        const pattern = excludeBtn.getAttribute('data-exclude-bot-pattern');
+        const matchType = excludeBtn.getAttribute('data-exclude-bot-type') || 'exact';
+        const label = excludeBtn.getAttribute('data-exclude-bot-label') || pattern;
+        if (!pattern) return;
+        excludeBtn.disabled = true;
+        try {
+          const res = await fetch('/api/bots/user-agents', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              pattern,
+              matchType,
+              label,
+              reason: 'Flagged as Bot from Players Explorer',
+            }),
+          });
+          const data = await res.json();
+          if (data.ok) {
+            showToast(`🚫 Excluded "${label}" as Bot from all graphs`);
+            await fetchDashboard();
+          } else {
+            excludeBtn.disabled = false;
+          }
+        } catch (err) {
+          console.error('Failed to exclude bot UA:', err);
+          excludeBtn.disabled = false;
+        }
+        return;
+      }
+
+      const restoreBtn = e.target.closest('[data-restore-bot-pattern]');
+      if (restoreBtn) {
+        const pattern = restoreBtn.getAttribute('data-restore-bot-pattern');
+        if (!pattern) return;
+        restoreBtn.disabled = true;
+        try {
+          const res = await fetch('/api/bots/user-agents', {
+            method: 'DELETE',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ pattern }),
+          });
+          const data = await res.json();
+          if (data.ok) {
+            showToast(`Restored "${pattern}" to graphs`);
+            await fetchDashboard();
+          } else {
+            restoreBtn.disabled = false;
+          }
+        } catch (err) {
+          console.error('Failed to restore bot UA:', err);
+          restoreBtn.disabled = false;
+        }
       }
     });
 
