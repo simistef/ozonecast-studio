@@ -20,6 +20,10 @@ const {
   getIpHistory,
   getIpAliasesMap,
   setIpAlias,
+  unlinkIpFromTag,
+  dismissTagSuggestion,
+  reconcileAutoLinkedTags,
+  getTagRotationSuggestions,
   getAdminIpsSet,
   getBotIpsSet,
   isBotIp,
@@ -458,6 +462,7 @@ app.get('/api/dashboard', async (req, res) => {
     const excludeBots = req.query.excludeBots === '1' || req.query.excludeBots === 'true';
     const modeForHistory = latestState.activeSourceMode === 'imported' ? 'live' : latestState.activeSourceMode;
     const config = getConfig();
+    const tagRotationSuggestions = getTagRotationSuggestions(modeForHistory, false);
     const ipAliases = getIpAliasesMap();
     const adminIps = getAdminIpsSet();
 
@@ -678,6 +683,7 @@ app.get('/api/dashboard', async (req, res) => {
       timeOfDay,
       topReturningListeners,
       topListenerHabits,
+      tagRotationSuggestions,
       listenerRetention: getNewListenerRetentionSummary(1440, modeForHistory),
       history,
       trackChanges,
@@ -785,6 +791,7 @@ app.get('/api/ip/:ip', async (req, res) => {
       ok: true,
       ip: geo.ip,
       linkedIps,
+      linkedIpDetails: history?.linkedIpDetails || [],
       friendlyName: history?.friendlyName || '',
       notes: history?.notes || '',
       geo,
@@ -799,6 +806,8 @@ app.get('/api/ip/:ip', async (req, res) => {
     res.json({
       ok: true,
       ip: fallbackGeo.ip,
+      linkedIps: [fallbackGeo.ip],
+      linkedIpDetails: [],
       friendlyName: '',
       notes: '',
       geo: fallbackGeo,
@@ -816,7 +825,66 @@ app.post('/api/ip/:ip/alias', (req, res) => {
     const geo = lookupIp(req.params.ip);
     const { friendlyName, notes } = req.body || {};
     const saved = setIpAlias(geo.ip, friendlyName, notes);
-    res.json({ ok: true, alias: saved });
+    const modeForHistory = latestState.activeSourceMode === 'imported' ? 'live' : (latestState.activeSourceMode || 'live');
+    const reconciled = reconcileAutoLinkedTags(modeForHistory, { applyAutoLinks: true });
+    res.json({
+      ok: true,
+      alias: saved,
+      autoLinked: reconciled.autoLinked || [],
+      suggestions: reconciled.suggestions || [],
+    });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+// API: Unlink an IP from its tag (and remember dismissal so it is never re-linked automatically)
+app.post('/api/ip/:ip/unlink-tag', (req, res) => {
+  try {
+    const geo = lookupIp(req.params.ip);
+    const result = unlinkIpFromTag(geo.ip);
+    const modeForHistory = latestState.activeSourceMode === 'imported' ? 'live' : (latestState.activeSourceMode || 'live');
+    const suggestions = getTagRotationSuggestions(modeForHistory, true);
+    res.json({ ok: true, ...result, suggestions });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+// API: Accept a medium-confidence IP rotation suggestion (merge IP into suggested tag)
+app.post('/api/listeners/tag-suggestions/accept', (req, res) => {
+  try {
+    const { ip, tag } = req.body || {};
+    if (!ip || !tag) {
+      return res.status(400).json({ ok: false, error: 'ip and tag are required' });
+    }
+    const geo = lookupIp(ip);
+    const saved = setIpAlias(geo.ip, tag, '');
+    const modeForHistory = latestState.activeSourceMode === 'imported' ? 'live' : (latestState.activeSourceMode || 'live');
+    const reconciled = reconcileAutoLinkedTags(modeForHistory, { applyAutoLinks: true });
+    res.json({
+      ok: true,
+      alias: saved,
+      autoLinked: reconciled.autoLinked || [],
+      suggestions: reconciled.suggestions || [],
+    });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+// API: Dismiss a medium-confidence IP rotation suggestion so it won't reappear
+app.post('/api/listeners/tag-suggestions/dismiss', (req, res) => {
+  try {
+    const { ip, tag } = req.body || {};
+    if (!ip || !tag) {
+      return res.status(400).json({ ok: false, error: 'ip and tag are required' });
+    }
+    const geo = lookupIp(ip);
+    const result = dismissTagSuggestion(geo.ip, tag);
+    const modeForHistory = latestState.activeSourceMode === 'imported' ? 'live' : (latestState.activeSourceMode || 'live');
+    const suggestions = getTagRotationSuggestions(modeForHistory, true);
+    res.json({ ok: true, ...result, suggestions });
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message });
   }

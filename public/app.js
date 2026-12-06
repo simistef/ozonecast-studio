@@ -880,6 +880,7 @@
     if (dashboardState.topListenerHabits) {
       renderTopListenerHabits(dashboardState.topListenerHabits);
     }
+    renderTagRotationSuggestions(dashboardState.tagRotationSuggestions || []);
     if (dashboardState.listenerRetention) {
       renderListenerRetention(dashboardState.listenerRetention);
     }
@@ -2304,6 +2305,106 @@
     }
   }
 
+  function renderTagRotationSuggestions(suggestions) {
+    const panel = document.getElementById('tagSuggestionsPanel');
+    const listEl = document.getElementById('tagSuggestionsList');
+    const badge = document.getElementById('tagSuggestionsCountBadge');
+    if (!panel || !listEl) return;
+
+    const items = Array.isArray(suggestions) ? suggestions : [];
+    if (items.length === 0) {
+      panel.classList.add('hidden');
+      listEl.innerHTML = '';
+      return;
+    }
+
+    panel.classList.remove('hidden');
+    if (badge) {
+      badge.textContent = `${items.length} Suggestion${items.length === 1 ? '' : 's'}`;
+    }
+
+    listEl.innerHTML = items.map(s => {
+      const loc = s.city && s.city !== s.countryName && !s.city.startsWith('Unresolved')
+        ? `${escapeHtml(s.city)}, ${escapeHtml(s.countryName || s.countryCode)}`
+        : escapeHtml(s.countryName || s.countryCode || 'Unknown');
+      const livePill = s.isActive ? `<span class="event-badge join">LIVE NOW</span>` : '';
+      return `
+        <div class="tag-suggestion-row">
+          <div class="tag-suggestion-meta">
+            <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
+              <button type="button" class="ip-link" data-inspect-ip="${escapeHtml(s.ip)}" title="Inspect ${escapeHtml(s.ip)}">${escapeHtml(s.ip)}</button>
+              <span style="color:var(--text-muted);font-size:12px">→ looks like</span>
+              <span style="background:hsla(28,95%,56%,0.16);color:var(--accent-amber);border:1px solid hsla(28,95%,56%,0.38);border-radius:5px;padding:1px 7px;font-size:12px;font-weight:700">${escapeHtml(s.suggestedTag)}</span>
+              <span class="tag-confidence-pill mono">${Number(s.confidence) || 0}% match</span>
+              ${livePill}
+            </div>
+            <div style="font-size:11.5px;color:var(--text-secondary)">
+              ${renderCountryFlag(s.countryCode, s.countryName, 14)} ${loc} • ${escapeHtml(s.reason || '')} • <span class="mono">${s.sessionCount || 1} visit${(s.sessionCount || 1) === 1 ? '' : 's'} (${formatDurationNoSeconds(s.totalDurationSeconds || 0)})</span>
+            </div>
+          </div>
+          <div class="tag-suggestion-actions">
+            <button type="button" class="btn btn-primary btn-accept-tag-suggestion" data-ip="${escapeHtml(s.ip)}" data-tag="${escapeHtml(s.suggestedTag)}" style="padding:5px 11px;font-size:11.5px;white-space:nowrap">
+              Merge into ${escapeHtml(s.suggestedTag)}
+            </button>
+            <button type="button" class="btn btn-dismiss-tag-suggestion" data-ip="${escapeHtml(s.ip)}" data-tag="${escapeHtml(s.suggestedTag)}" style="padding:5px 10px;font-size:11.5px;white-space:nowrap">
+              Dismiss
+            </button>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    listEl.querySelectorAll('[data-inspect-ip]').forEach(btn => {
+      btn.addEventListener('click', () => openIpInspector(btn.getAttribute('data-inspect-ip')));
+    });
+
+    listEl.querySelectorAll('.btn-accept-tag-suggestion').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const ip = btn.getAttribute('data-ip');
+        const tag = btn.getAttribute('data-tag');
+        btn.disabled = true;
+        try {
+          const res = await fetch('/api/listeners/tag-suggestions/accept', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ip, tag }),
+          });
+          const data = await res.json();
+          if (data.ok) {
+            showToast(`Merged ${ip} into "${tag}"`);
+            await fetchDashboard();
+          }
+        } catch (err) {
+          console.error('Failed to merge suggestion:', err);
+          btn.disabled = false;
+        }
+      });
+    });
+
+    listEl.querySelectorAll('.btn-dismiss-tag-suggestion').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const ip = btn.getAttribute('data-ip');
+        const tag = btn.getAttribute('data-tag');
+        btn.disabled = true;
+        try {
+          const res = await fetch('/api/listeners/tag-suggestions/dismiss', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ip, tag }),
+          });
+          const data = await res.json();
+          if (data.ok) {
+            showToast(`Dismissed suggestion for ${ip}`);
+            renderTagRotationSuggestions(data.suggestions || []);
+          }
+        } catch (err) {
+          console.error('Failed to dismiss suggestion:', err);
+          btn.disabled = false;
+        }
+      });
+    });
+  }
+
   // Render Detractor Songs (Tune-Outs & Drop-Off Analytics)
   function renderDetractorSongs(songsData, summaryData) {
     const listEl = document.getElementById('detractorSongsList');
@@ -3600,13 +3701,17 @@
         return;
       }
 
-      const { geo = {}, activeConnections = [], history = {}, friendlyName, linkedIps: topLinkedIps, currentTrack: liveTrack, currentTrackProgressSec: liveTrackProgressSec } = data;
+      const { geo = {}, activeConnections = [], history = {}, friendlyName, linkedIps: topLinkedIps, linkedIpDetails: topLinkedDetails, currentTrack: liveTrack, currentTrackProgressSec: liveTrackProgressSec } = data;
       const sum = history?.summary || {};
       const sessions = history?.sessions || [];
       const currentName = friendlyName || history?.friendlyName || '';
       const linkedIps = Array.isArray(topLinkedIps) && topLinkedIps.length > 0
         ? topLinkedIps
         : (Array.isArray(history?.linkedIps) && history.linkedIps.length > 0 ? history.linkedIps : [ip]);
+      const linkedDetailsArr = Array.isArray(topLinkedDetails) && topLinkedDetails.length > 0
+        ? topLinkedDetails
+        : (Array.isArray(history?.linkedIpDetails) ? history.linkedIpDetails : []);
+      const linkedDetailByIp = new Map(linkedDetailsArr.map(d => [d.ip, d]));
       const isMergedTag = Boolean(currentName && linkedIps.length > 1);
       const activeIpSet = new Set((activeConnections || []).map(c => c.ip));
       const isBot = Boolean(history?.isBot);
@@ -3653,15 +3758,26 @@
         ? `<div style="background:hsla(28,95%,56%,0.08);padding:10px 14px;border-radius:8px;border:1px solid hsla(28,95%,56%,0.32);display:flex;flex-direction:column;gap:6px">
              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
                <span style="font-size:11px;font-weight:700;color:var(--accent-amber);letter-spacing:0.04em">🔗 MERGED UNDER TAG "${escapeHtml(currentName.toUpperCase())}" (${linkedIps.length} IPs)</span>
-               <span style="font-size:11px;color:var(--text-secondary)">All sessions, ranks &amp; habits combined</span>
+               <span style="font-size:11px;color:var(--text-secondary)">Tag once → auto-follows IP rotations • Click × to unlink</span>
              </div>
              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
                ${linkedIps.map(lip => {
                  const isViewing = lip === ip;
                  const isLiveIp = activeIpSet.has(lip);
-                 return `<button type="button" class="btn dossier-linked-ip-btn" data-linked-ip="${escapeHtml(lip)}" style="padding:3px 9px;font-size:11.5px;font-family:var(--font-mono);${isViewing ? 'background:var(--accent-amber-soft);border-color:var(--accent-amber);color:var(--accent-amber);font-weight:700' : 'background:var(--bg-canvas)'}" title="${isViewing ? 'Currently editing this IP' : `Switch dossier to ${lip}`}">
-                   ${isLiveIp ? '🟢 ' : ''}${escapeHtml(lip)}${isViewing ? ' (selected)' : ''}
-                 </button>`;
+                 const detail = linkedDetailByIp.get(lip);
+                 const isAuto = Boolean(detail?.autoLinked);
+                 const autoTip = isAuto
+                   ? `Auto-linked (${detail.autoLinkConfidence || 0}% match): ${detail.autoLinkReason || 'IP rotation detected'}`
+                   : (isViewing ? 'Currently editing this IP' : `Switch dossier to ${lip}`);
+                 const autoBadge = isAuto
+                   ? `<span class="auto-link-badge" title="${escapeHtml(autoTip)}">⚡ Auto${detail.autoLinkConfidence ? ` ${detail.autoLinkConfidence}%` : ''}</span>`
+                   : '';
+                 return `<span class="auto-link-chip${isViewing ? ' selected' : ''}">
+                   <button type="button" class="dossier-linked-ip-btn" data-linked-ip="${escapeHtml(lip)}" style="border:none;background:transparent;cursor:pointer;padding:4px 8px;font-size:11.5px;font-family:var(--font-mono);display:inline-flex;align-items:center;gap:5px;${isViewing ? 'color:var(--accent-amber);font-weight:700' : 'color:var(--text-primary)'}" title="${escapeHtml(autoTip)}">
+                     ${isLiveIp ? '🟢 ' : ''}${escapeHtml(lip)}${autoBadge}
+                   </button>
+                   <button type="button" class="dossier-unlink-btn" data-unlink-ip="${escapeHtml(lip)}" title="Unlink ${escapeHtml(lip)} from &quot;${escapeHtml(currentName)}&quot; (won't re-link automatically)">×</button>
+                 </span>`;
                }).join('')}
              </div>
            </div>`
@@ -3825,6 +3941,30 @@
         });
       });
 
+      content.querySelectorAll('.dossier-unlink-btn').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const targetIp = btn.getAttribute('data-unlink-ip');
+          if (!targetIp) return;
+          btn.disabled = true;
+          try {
+            const unlinkRes = await fetch(`/api/ip/${encodeURIComponent(targetIp)}/unlink-tag`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+            });
+            const unlinkData = await unlinkRes.json();
+            if (unlinkData.ok) {
+              showToast(`Unlinked ${targetIp} from "${currentName}" (won't re-link automatically)`);
+              await fetchDashboard();
+              const nextIp = linkedIps.find(x => x !== targetIp) || targetIp;
+              openIpInspector(nextIp);
+            }
+          } catch (err) {
+            console.error('Failed to unlink IP:', err);
+            btn.disabled = false;
+          }
+        });
+      });
+
       const showAllBtn = document.getElementById('dossierShowAllSessionsBtn');
       if (showAllBtn) {
         showAllBtn.addEventListener('click', () => {
@@ -3866,9 +4006,11 @@
         });
         const saveData = await saveRes.json();
         if (saveData.ok) {
-          showToast(newName ? `Named ${ip} "${newName}"` : `Cleared friendly name for ${ip}`);
-          title.textContent = newName ? `${newName} (${ip})` : `Listener Dossier — ${ip}`;
+          const autoCount = Array.isArray(saveData.autoLinked) ? saveData.autoLinked.length : 0;
+          const autoSuffix = autoCount > 0 ? ` • ⚡ Auto-linked ${autoCount} rotated IP${autoCount === 1 ? '' : 's'}` : '';
+          showToast(newName ? `Named ${ip} "${newName}"${autoSuffix}` : `Cleared friendly name for ${ip}`);
           await fetchDashboard();
+          openIpInspector(ip);
         }
       });
 

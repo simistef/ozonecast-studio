@@ -3910,3 +3910,93 @@ button, input, select, textarea {
     text-align: left;
   }
 }
+
+/* ==============================================================================
+   Tag-Once -> Auto-Follow IP Rotation Suggestions & Auto-Link Chips
+   ============================================================================== */
+.tag-suggestions-panel {
+  border-color: hsla(28, 95%, 56%, 0.35);
+}
+
+.tag-suggestion-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-elevated);
+  border: 1px solid var(--border-subtle);
+}
+
+.tag-suggestion-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+
+.tag-suggestion-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.tag-confidence-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  background: hsla(152, 76%, 46%, 0.14);
+  color: var(--accent-emerald);
+  border: 1px solid hsla(152, 76%, 46%, 0.32);
+}
+
+.auto-link-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-canvas);
+  overflow: hidden;
+}
+
+.auto-link-chip.selected {
+  border-color: var(--accent-amber);
+  background: var(--accent-amber-soft);
+}
+
+.auto-link-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: hsla(196, 88%, 54%, 0.16);
+  color: var(--accent-cyan);
+  border: 1px solid hsla(196, 88%, 54%, 0.32);
+  white-space: nowrap;
+}
+
+.dossier-unlink-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 3px 7px;
+  font-size: 12px;
+  line-height: 1;
+  border-left: 1px solid var(--border-subtle);
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+.dossier-unlink-btn:hover {
+  color: var(--accent-crimson);
+  background: var(--accent-crimson-soft);
+}
+

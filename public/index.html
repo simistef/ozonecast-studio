@@ -626,6 +626,24 @@
         </div>
       </section>
 
+      <!-- Possible IP Rotation Suggestions (hidden automatically when none pending) -->
+      <section class="panel tag-suggestions-panel hidden" id="tagSuggestionsPanel" aria-label="Possible IP rotation suggestions">
+        <div class="panel-header">
+          <div class="panel-title-group">
+            <h2>
+              <span>🔄 Possible IP Rotation Detected</span>
+              <span id="tagSuggestionsCountBadge" class="time-bound-badge alltime">0 Suggestions</span>
+            </h2>
+            <div class="panel-subtitle">
+              High-confidence rotations auto-link automatically; review medium-confidence matches below to merge or dismiss
+            </div>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div id="tagSuggestionsList" style="display:flex;flex-direction:column;gap:8px"></div>
+        </div>
+      </section>
+
       <div class="panel">
         <div class="panel-header">
           <div class="panel-title-group">

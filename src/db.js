@@ -125,6 +125,14 @@ db.exec(`
     reason TEXT DEFAULT '',
     created_at INTEGER NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS dismissed_ip_links (
+    ip TEXT NOT NULL,
+    tag_key TEXT NOT NULL,
+    reason TEXT DEFAULT '',
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (ip, tag_key)
+  );
 `);
 
 const BUILTIN_IGNORED_TRACKS = [
@@ -250,6 +258,15 @@ try {
 } catch (_) {}
 try {
   db.exec("ALTER TABLE listener_sessions ADD COLUMN last_track_progress_sec INTEGER DEFAULT 0;");
+} catch (_) {}
+try {
+  db.exec("ALTER TABLE ip_aliases ADD COLUMN auto_linked INTEGER DEFAULT 0;");
+} catch (_) {}
+try {
+  db.exec("ALTER TABLE ip_aliases ADD COLUMN auto_link_confidence INTEGER DEFAULT 0;");
+} catch (_) {}
+try {
+  db.exec("ALTER TABLE ip_aliases ADD COLUMN auto_link_reason TEXT DEFAULT '';");
 } catch (_) {}
 
 const insertSnapshotStmt = db.prepare(`
@@ -566,6 +583,9 @@ function recordPollResult({
     db.prepare('DELETE FROM snapshots WHERE ts < ?').run(fourteenDaysAgo);
     db.prepare('DELETE FROM events_log WHERE id NOT IN (SELECT id FROM events_log ORDER BY ts DESC LIMIT 500)').run();
   }
+
+  // Throttled (every 30s) Tag-Once -> Auto-Follow IP rotation reconciliation
+  getTagRotationSuggestions(sourceMode, false);
 }
 
 function formatDurationClock(sec) {
@@ -1547,7 +1567,9 @@ function unignoreDetractorTrack(track) {
 }
 
 function getIpAliasesMap() {
-  const rows = db.prepare('SELECT ip, friendly_name, notes, updated_at FROM ip_aliases').all();
+  const rows = db
+    .prepare('SELECT ip, friendly_name, notes, updated_at, auto_linked, auto_link_confidence, auto_link_reason FROM ip_aliases')
+    .all();
   const map = {};
   for (const r of rows) {
     map[r.ip] = {
@@ -1555,6 +1577,9 @@ function getIpAliasesMap() {
       friendlyName: r.friendly_name,
       notes: r.notes || '',
       updatedAt: r.updated_at,
+      autoLinked: Number(r.auto_linked) === 1,
+      autoLinkConfidence: Number(r.auto_link_confidence) || 0,
+      autoLinkReason: r.auto_link_reason || '',
     };
   }
   return map;
@@ -1563,38 +1588,107 @@ function getIpAliasesMap() {
 function getIpAlias(ip) {
   const clean = String(ip || '').trim();
   if (!clean) return null;
-  const r = db.prepare('SELECT ip, friendly_name, notes, updated_at FROM ip_aliases WHERE ip = ?').get(clean);
+  const r = db
+    .prepare('SELECT ip, friendly_name, notes, updated_at, auto_linked, auto_link_confidence, auto_link_reason FROM ip_aliases WHERE ip = ?')
+    .get(clean);
   if (!r) return null;
   return {
     ip: r.ip,
     friendlyName: r.friendly_name,
     notes: r.notes || '',
     updatedAt: r.updated_at,
+    autoLinked: Number(r.auto_linked) === 1,
+    autoLinkConfidence: Number(r.auto_link_confidence) || 0,
+    autoLinkReason: r.auto_link_reason || '',
   };
 }
 
-function setIpAlias(ip, friendlyName, notes = '') {
+function setIpAlias(ip, friendlyName, notes = '', options = {}) {
   const cleanIp = String(ip || '').trim();
   if (!cleanIp) throw new Error('IP address is required');
   const cleanName = String(friendlyName || '').trim();
   const cleanNotes = String(notes || '').trim();
   const now = Date.now();
+  const autoLinked = options.autoLinked ? 1 : 0;
+  const autoLinkConfidence = autoLinked ? Math.min(100, Math.max(0, Math.round(Number(options.confidence) || 0))) : 0;
+  const autoLinkReason = autoLinked ? String(options.reason || '').trim() : '';
 
   if (!cleanName) {
+    const existing = getIpAlias(cleanIp);
+    if (existing && existing.autoLinked && existing.friendlyName) {
+      const oldTagKey = `tag:${existing.friendlyName.trim().toLowerCase()}`;
+      try {
+        db.prepare(`
+          INSERT INTO dismissed_ip_links (ip, tag_key, reason, created_at)
+          VALUES (?, ?, 'Unlinked by admin', ?)
+          ON CONFLICT(ip, tag_key) DO UPDATE SET created_at = excluded.created_at, reason = excluded.reason
+        `).run(cleanIp, oldTagKey, now);
+      } catch (_) {}
+    }
     db.prepare('DELETE FROM ip_aliases WHERE ip = ?').run(cleanIp);
-    return { ip: cleanIp, friendlyName: '', notes: '', updatedAt: now };
+    return { ip: cleanIp, friendlyName: '', notes: '', updatedAt: now, autoLinked: false };
+  }
+
+  // If manually tagging an IP, clear any previous dismissal for this (ip, tag) pair
+  if (!autoLinked) {
+    try {
+      db.prepare('DELETE FROM dismissed_ip_links WHERE ip = ? AND tag_key = ?')
+        .run(cleanIp, `tag:${cleanName.toLowerCase()}`);
+    } catch (_) {}
   }
 
   db.prepare(`
-    INSERT INTO ip_aliases (ip, friendly_name, notes, updated_at)
-    VALUES (?, ?, ?, ?)
+    INSERT INTO ip_aliases (ip, friendly_name, notes, updated_at, auto_linked, auto_link_confidence, auto_link_reason)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(ip) DO UPDATE SET
       friendly_name = excluded.friendly_name,
       notes = excluded.notes,
-      updated_at = excluded.updated_at
-  `).run(cleanIp, cleanName, cleanNotes, now);
+      updated_at = excluded.updated_at,
+      auto_linked = excluded.auto_linked,
+      auto_link_confidence = excluded.auto_link_confidence,
+      auto_link_reason = excluded.auto_link_reason
+  `).run(cleanIp, cleanName, cleanNotes, now, autoLinked, autoLinkConfidence, autoLinkReason);
 
-  return { ip: cleanIp, friendlyName: cleanName, notes: cleanNotes, updatedAt: now };
+  return {
+    ip: cleanIp,
+    friendlyName: cleanName,
+    notes: cleanNotes,
+    updatedAt: now,
+    autoLinked: Boolean(autoLinked),
+    autoLinkConfidence,
+    autoLinkReason,
+  };
+}
+
+function unlinkIpFromTag(ip) {
+  const cleanIp = String(ip || '').trim();
+  if (!cleanIp) throw new Error('IP address is required');
+  const existing = getIpAlias(cleanIp);
+  const now = Date.now();
+  if (existing && existing.friendlyName) {
+    const tagKey = `tag:${existing.friendlyName.trim().toLowerCase()}`;
+    db.prepare(`
+      INSERT INTO dismissed_ip_links (ip, tag_key, reason, created_at)
+      VALUES (?, ?, 'Unlinked by admin', ?)
+      ON CONFLICT(ip, tag_key) DO UPDATE SET created_at = excluded.created_at, reason = excluded.reason
+    `).run(cleanIp, tagKey, now);
+  }
+  db.prepare('DELETE FROM ip_aliases WHERE ip = ?').run(cleanIp);
+  return { ip: cleanIp, previousTag: existing?.friendlyName || '', unlinked: true };
+}
+
+function dismissTagSuggestion(ip, tagName, reason = 'Dismissed by admin') {
+  const cleanIp = String(ip || '').trim();
+  const cleanTag = String(tagName || '').trim();
+  if (!cleanIp || !cleanTag) throw new Error('IP address and tag name are required');
+  const tagKey = cleanTag.startsWith('tag:') ? cleanTag.toLowerCase() : `tag:${cleanTag.toLowerCase()}`;
+  const now = Date.now();
+  db.prepare(`
+    INSERT INTO dismissed_ip_links (ip, tag_key, reason, created_at)
+    VALUES (?, ?, ?, ?)
+    ON CONFLICT(ip, tag_key) DO UPDATE SET created_at = excluded.created_at, reason = excluded.reason
+  `).run(cleanIp, tagKey, String(reason || 'Dismissed by admin'), now);
+  return { ip: cleanIp, tagKey, dismissed: true };
 }
 
 // Unified listener identity: when multiple IPs share the same friendly_name tag (e.g., "Finu" across dynamic ISP IPs),
@@ -1603,7 +1697,7 @@ const LISTENER_IDENTITY_SQL = `CASE WHEN TRIM(COALESCE(ia.friendly_name, '')) !=
 
 function getTagGroupsMap() {
   const rows = db
-    .prepare('SELECT ip, friendly_name, notes, updated_at FROM ip_aliases ORDER BY updated_at DESC')
+    .prepare('SELECT ip, friendly_name, notes, updated_at, auto_linked, auto_link_confidence, auto_link_reason FROM ip_aliases ORDER BY auto_linked ASC, updated_at DESC')
     .all();
   const byTag = {};
   for (const r of rows) {
@@ -1616,10 +1710,14 @@ function getTagGroupsMap() {
         friendlyName: cleanName,
         notes: r.notes || '',
         ips: [],
+        autoLinkedIps: [],
       };
     }
     if (!byTag[key].ips.includes(r.ip)) {
       byTag[key].ips.push(r.ip);
+    }
+    if (Number(r.auto_linked) === 1 && !byTag[key].autoLinkedIps.includes(r.ip)) {
+      byTag[key].autoLinkedIps.push(r.ip);
     }
     if (!byTag[key].notes && r.notes) {
       byTag[key].notes = r.notes;
@@ -1642,7 +1740,7 @@ function getIpsForIdentity(ip) {
   }
   const normalized = cleanName.toLowerCase();
   const rows = db
-    .prepare('SELECT ip, friendly_name, notes, updated_at FROM ip_aliases WHERE LOWER(TRIM(friendly_name)) = ? ORDER BY updated_at DESC')
+    .prepare('SELECT ip, friendly_name, notes, updated_at, auto_linked FROM ip_aliases WHERE LOWER(TRIM(friendly_name)) = ? ORDER BY auto_linked ASC, updated_at DESC')
     .all(normalized);
   const ips = [];
   let canonicalName = cleanName;
@@ -1663,6 +1761,523 @@ function getIpsForIdentity(ip) {
     notes: combinedNotes,
     ips,
   };
+}
+
+function parseIpv4ToInt(ip) {
+  const parts = String(ip || '').trim().split('.');
+  if (parts.length !== 4) return null;
+  let num = 0;
+  for (const p of parts) {
+    if (!/^\d+$/.test(p)) return null;
+    const n = Number(p);
+    if (n < 0 || n > 255) return null;
+    num = ((num << 8) | n) >>> 0;
+  }
+  return num;
+}
+
+function getIpv4SharedPrefixBits(ipA, ipB) {
+  const a = parseIpv4ToInt(ipA);
+  const b = parseIpv4ToInt(ipB);
+  if (a === null || b === null) return 0;
+  const xor = (a ^ b) >>> 0;
+  if (xor === 0) return 32;
+  return Math.clz32(xor);
+}
+
+function isAdminTagName(name) {
+  const low = String(name || '').trim().toLowerCase();
+  if (!low) return false;
+  return (
+    low === 'me' ||
+    low.startsWith('me ') ||
+    low.startsWith('me-') ||
+    low.startsWith('me -') ||
+    low.includes('(me)') ||
+    low === 'admin' ||
+    low === 'station admin'
+  );
+}
+
+function isGenericMainstreamUa(userAgent, player, os) {
+  const p = String(player || '').toLowerCase();
+  const o = String(os || '').toLowerCase();
+  const ua = String(userAgent || '').toLowerCase();
+  // Distinct non-browser players, smart speakers, radio apps, or Linux desktop browsers are much rarer
+  if (o.includes('linux') || o.includes('homepod') || o.includes('sonos') || o.includes('audioos')) {
+    return false;
+  }
+  if (
+    p.includes('vlc') ||
+    p.includes('homepod') ||
+    p.includes('sonos') ||
+    p.includes('winamp') ||
+    p.includes('foobar') ||
+    p.includes('aimp') ||
+    p.includes('musicbee') ||
+    p.includes('mpv') ||
+    p.includes('radio') ||
+    p.includes('tunein') ||
+    p.includes('avega') ||
+    p.includes('dailytun') ||
+    ua.includes('audioaccessory') ||
+    ua.includes('exoplayer') ||
+    ua.includes('radiogarden') ||
+    ua.includes('radioexpert')
+  ) {
+    return false;
+  }
+  return (
+    p.includes('chrome') ||
+    p.includes('safari') ||
+    p.includes('edge') ||
+    p.includes('firefox') ||
+    p.includes('web')
+  );
+}
+
+function hasSessionOverlap(intervalsA, intervalsB, toleranceMs = 30000) {
+  for (const a of intervalsA) {
+    for (const b of intervalsB) {
+      const start = Math.max(a.start, b.start);
+      const end = Math.min(a.end, b.end);
+      if (end - start > toleranceMs) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+let lastAutoReconcileTs = 0;
+let lastAutoReconcileMode = '';
+let cachedTagSuggestions = [];
+
+/**
+ * Option 1: Tag Once -> Auto-Follow Future IP Changes.
+ * Evaluates untagged human IPs against already-tagged listeners (e.g. "Finu"):
+ * - Hard disqualifiers: dismissed pairs, different country, any concurrent streaming overlap (>30s),
+ *   or unrelated network (no shared /16 subnet and no matching ISP).
+ * - High-confidence matches auto-link into ip_aliases (marked auto_linked = 1 with confidence & reason).
+ * - Medium-confidence matches (e.g. generic browsers without tight PPPoE handoff) are returned as
+ *   1-click suggestions rather than silently merged.
+ */
+function reconcileAutoLinkedTags(sourceMode = 'live', options = {}) {
+  const applyAutoLinks = options.applyAutoLinks !== false;
+  const now = Date.now();
+  const mode = sourceMode === 'imported' ? 'live' : (sourceMode || 'live');
+
+  try {
+    const tagGroups = getTagGroupsMap();
+    const adminIps = getAdminIpsSet();
+    const botIps = getBotIpsSet();
+
+    // Build eligible anchor tag groups (exclude Station Admin tags and pure bot tags)
+    const eligibleTags = Object.values(tagGroups).filter(g => {
+      if (!g.friendlyName || isAdminTagName(g.friendlyName)) return false;
+      if (g.ips.every(ip => adminIps.has(ip) || botIps.has(ip))) return false;
+      return g.ips.length > 0;
+    });
+
+    if (eligibleTags.length === 0) {
+      cachedTagSuggestions = [];
+      lastAutoReconcileTs = now;
+      lastAutoReconcileMode = mode;
+      return { autoLinked: [], suggestions: [] };
+    }
+
+    const dismissedRows = db.prepare('SELECT ip, tag_key FROM dismissed_ip_links').all();
+    const dismissedSet = new Set(dismissedRows.map(r => `${r.ip}::${r.tag_key}`));
+
+    const geoRows = db.prepare('SELECT ip, isp, as_org, city, country_code FROM ip_geo_cache').all();
+    const geoByIp = new Map(geoRows.map(r => [r.ip, r]));
+
+    // Fetch all human sessions in this sourceMode (fast single scan)
+    const allHumanSessions = db.prepare(`
+      SELECT
+        ip,
+        user_agent,
+        player,
+        os,
+        category,
+        city,
+        country_code,
+        country_name,
+        first_seen,
+        last_seen,
+        duration_seconds,
+        is_active
+      FROM listener_sessions
+      WHERE source_mode = ?
+        AND ip NOT IN (${ADMIN_IP_SUBQUERY})
+        AND category != 'Bot / Ripper'
+        AND ip NOT IN (SELECT ip FROM bot_ips)
+        AND LOWER(user_agent) NOT LIKE '%bot%'
+        AND LOWER(user_agent) NOT LIKE '%onlineradiobox%'
+        AND LOWER(user_agent) NOT LIKE '%crawler%'
+        AND LOWER(user_agent) NOT LIKE '%spider%'
+        AND LOWER(user_agent) NOT LIKE '%streamripper%'
+      ORDER BY first_seen ASC
+    `).all(mode);
+
+    if (!allHumanSessions || allHumanSessions.length === 0) {
+      cachedTagSuggestions = [];
+      lastAutoReconcileTs = now;
+      lastAutoReconcileMode = mode;
+      return { autoLinked: [], suggestions: [] };
+    }
+
+    // Group sessions by IP & build concise profiles
+    const aliasesMap = getIpAliasesMap();
+    const ipProfiles = new Map();
+    for (const s of allHumanSessions) {
+      if (!ipProfiles.has(s.ip)) {
+        const g = geoByIp.get(s.ip);
+        ipProfiles.set(s.ip, {
+          ip: s.ip,
+          isTagged: Boolean(aliasesMap[s.ip]?.friendlyName),
+          sessionsCount: 0,
+          totalDurationSec: 0,
+          firstSeen: Number(s.first_seen) || now,
+          lastSeen: Number(s.last_seen) || now,
+          isActive: false,
+          userAgents: new Set(),
+          playerOsPairs: new Set(),
+          primaryPlayer: s.player || 'Audio Client',
+          primaryOs: s.os || 'Unknown',
+          primaryUa: s.user_agent || '',
+          city: '',
+          countryCode: s.country_code || g?.country_code || 'UN',
+          countryName: s.country_name || 'Unknown',
+          isp: (g?.isp || g?.as_org || '').trim().toLowerCase(),
+          intervals: [],
+        });
+      }
+      const p = ipProfiles.get(s.ip);
+      const durSec = Math.max(1, Number(s.duration_seconds) || 0);
+      const sEnd = Number(s.last_seen) || now;
+      const sStart = Number(s.first_seen) > 0 && Number(s.first_seen) <= sEnd
+        ? Number(s.first_seen)
+        : Math.max(0, sEnd - durSec * 1000);
+
+      p.sessionsCount++;
+      p.totalDurationSec += durSec;
+      p.firstSeen = Math.min(p.firstSeen, sStart);
+      p.lastSeen = Math.max(p.lastSeen, sEnd);
+      if (Number(s.is_active) === 1) p.isActive = true;
+      if (s.user_agent) p.userAgents.add(String(s.user_agent).trim());
+      p.playerOsPairs.add(`${String(s.player || '').toLowerCase()}::${String(s.os || '').toLowerCase()}`);
+      p.primaryPlayer = s.player || p.primaryPlayer;
+      p.primaryOs = s.os || p.primaryOs;
+      p.primaryUa = s.user_agent || p.primaryUa;
+
+      const candCity = String(s.city || '').trim();
+      const isGoodCity = candCity && candCity !== 'Unknown' && candCity !== 'Unknown City' && !candCity.startsWith('Unresolved');
+      if (isGoodCity) p.city = candCity;
+      if (s.country_code && s.country_code !== 'UN') p.countryCode = s.country_code;
+      if (s.country_name && s.country_name !== 'Unknown') p.countryName = s.country_name;
+
+      p.intervals.push({ start: sStart, end: sEnd });
+    }
+
+    // Build combined anchor profiles for each eligible tag
+    const tagAnchors = [];
+    for (const g of eligibleTags) {
+      const anchorIps = [];
+      const userAgents = new Set();
+      const playerOsPairs = new Set();
+      const cities = new Set();
+      const countries = new Set();
+      const isps = new Set();
+      const intervals = [];
+      let latestSeen = 0;
+      let earliestSeen = Infinity;
+      let totalDurationSec = 0;
+
+      for (const ip of g.ips) {
+        const prof = ipProfiles.get(ip);
+        if (!prof) continue;
+        anchorIps.push(ip);
+        totalDurationSec += prof.totalDurationSec;
+        latestSeen = Math.max(latestSeen, prof.lastSeen);
+        earliestSeen = Math.min(earliestSeen, prof.firstSeen);
+        for (const ua of prof.userAgents) userAgents.add(ua);
+        for (const po of prof.playerOsPairs) playerOsPairs.add(po);
+        if (prof.city) cities.add(prof.city.toLowerCase());
+        if (prof.countryCode && prof.countryCode !== 'UN') countries.add(prof.countryCode);
+        if (prof.isp) isps.add(prof.isp);
+        for (const iv of prof.intervals) intervals.push(iv);
+      }
+
+      if (anchorIps.length === 0) continue;
+      tagAnchors.push({
+        tagKey: g.identityKey,
+        friendlyName: g.friendlyName,
+        notes: g.notes || '',
+        ips: anchorIps,
+        userAgents,
+        playerOsPairs,
+        cities,
+        countries,
+        isps,
+        intervals,
+        latestSeen,
+        earliestSeen,
+        totalDurationSec,
+      });
+    }
+
+    // Evaluate each untagged candidate IP (sorted chronologically so multi-hop rotations chain cleanly)
+    const candidates = Array.from(ipProfiles.values())
+      .filter(p => !p.isTagged && p.totalDurationSec >= 30)
+      .sort((a, b) => a.firstSeen - b.firstSeen);
+
+    const autoLinked = [];
+    const suggestions = [];
+
+    for (const cand of candidates) {
+      const scoredMatches = [];
+
+      for (const anchor of tagAnchors) {
+        if (dismissedSet.has(`${cand.ip}::${anchor.tagKey}`)) continue;
+
+        // Hard disqualifier 1: Country mismatch
+        if (
+          cand.countryCode &&
+          cand.countryCode !== 'UN' &&
+          anchor.countries.size > 0 &&
+          !anchor.countries.has(cand.countryCode)
+        ) {
+          continue;
+        }
+
+        // Hard disqualifier 2: Concurrent listening overlap (> 30s) -> two different people
+        if (hasSessionOverlap(cand.intervals, anchor.intervals, 30000)) {
+          continue;
+        }
+
+        // Network proximity check (must share at least /16 subnet OR same ISP)
+        let bestPrefixBits = 0;
+        let closestAnchorIp = anchor.ips[0];
+        for (const aIp of anchor.ips) {
+          const bits = getIpv4SharedPrefixBits(cand.ip, aIp);
+          if (bits > bestPrefixBits) {
+            bestPrefixBits = bits;
+            closestAnchorIp = aIp;
+          }
+        }
+        const sameIsp = Boolean(cand.isp && anchor.isps.has(cand.isp));
+        if (bestPrefixBits < 16 && !sameIsp) continue;
+
+        // Client / User-Agent match check
+        let exactUaMatch = false;
+        let matchedUa = '';
+        for (const ua of cand.userAgents) {
+          if (ua && anchor.userAgents.has(ua)) {
+            exactUaMatch = true;
+            matchedUa = ua;
+            break;
+          }
+        }
+        let samePlayerOs = false;
+        for (const po of cand.playerOsPairs) {
+          if (anchor.playerOsPairs.has(po)) {
+            samePlayerOs = true;
+            break;
+          }
+        }
+        if (!exactUaMatch && !samePlayerOs) continue;
+
+        // Compute confidence score (0-100)
+        let score = 0;
+        const reasons = [];
+
+        if (exactUaMatch) {
+          score += 40;
+          reasons.push(`exact ${cand.primaryPlayer} (${cand.primaryOs}) UA`);
+        } else if (samePlayerOs) {
+          score += 22;
+          reasons.push(`same ${cand.primaryPlayer} (${cand.primaryOs})`);
+        }
+
+        let netPts = 0;
+        if (bestPrefixBits >= 22) {
+          netPts = 30;
+          const parts = cand.ip.split('.');
+          reasons.push(`same /${bestPrefixBits} subnet (${parts[0]}.${parts[1]}.*)`);
+        } else if (bestPrefixBits >= 19) {
+          netPts = 26;
+          const parts = cand.ip.split('.');
+          reasons.push(`same /${bestPrefixBits} subnet (${parts[0]}.${parts[1]}.*)`);
+        } else if (bestPrefixBits >= 16) {
+          netPts = 22;
+          const parts = cand.ip.split('.');
+          reasons.push(`same /16 subnet (${parts[0]}.${parts[1]}.*)`);
+        } else if (sameIsp) {
+          netPts = 14;
+          reasons.push('same ISP');
+        }
+        if (sameIsp && bestPrefixBits >= 16) {
+          netPts = Math.min(34, netPts + 6);
+        }
+        score += netPts;
+
+        const sameCity = Boolean(cand.city && anchor.cities.has(cand.city.toLowerCase()));
+        if (sameCity) {
+          score += 12;
+          reasons.push(cand.city);
+        } else if (cand.countryCode && anchor.countries.has(cand.countryCode)) {
+          score += 4;
+        }
+
+        // Chronological lease handoff analysis
+        // Check if this is a clean forward rotation (old IP stopped before or right as new IP started)
+        // OR clean backward match (user tagged the NEW IP first, e.g. 86.126.145.50, and old IP 86.126.146.29 ended before it!)
+        let tightHandoff = false;
+        let cleanTransition = false;
+        if (cand.firstSeen >= anchor.latestSeen - 30000) {
+          const gapMs = Math.max(0, cand.firstSeen - anchor.latestSeen);
+          cleanTransition = true;
+          if (gapMs <= 30 * 60 * 1000) {
+            score += 20;
+            tightHandoff = true;
+            reasons.push(`PPPoE handoff (${Math.max(1, Math.round(gapMs / 60000))}m gap)`);
+          } else if (gapMs <= 24 * 3600 * 1000) {
+            score += 12;
+            reasons.push('clean lease transition');
+          } else {
+            score += 8;
+            reasons.push('no overlap');
+          }
+        } else if (cand.lastSeen <= anchor.earliestSeen + 30000) {
+          const gapMs = Math.max(0, anchor.earliestSeen - cand.lastSeen);
+          cleanTransition = true;
+          if (gapMs <= 30 * 60 * 1000) {
+            score += 18;
+            tightHandoff = true;
+            reasons.push(`prior lease (${Math.max(1, Math.round(gapMs / 60000))}m before)`);
+          } else if (gapMs <= 24 * 3600 * 1000) {
+            score += 11;
+            reasons.push('prior IP lease');
+          } else {
+            score += 7;
+            reasons.push('prior non-overlapping IP');
+          }
+        } else {
+          // Interleaved across time without concurrent overlap -> could be two people taking turns
+          score -= 15;
+        }
+
+        const clampedScore = Math.max(0, Math.min(100, Math.round(score)));
+        if (clampedScore < 68) continue;
+
+        const genericUa = isGenericMainstreamUa(matchedUa || cand.primaryUa, cand.primaryPlayer, cand.primaryOs);
+        const canAutoLink =
+          cleanTransition &&
+          exactUaMatch &&
+          bestPrefixBits >= 16 &&
+          (genericUa ? (clampedScore >= 92 && tightHandoff) : clampedScore >= 85);
+
+        scoredMatches.push({
+          anchor,
+          closestAnchorIp,
+          confidence: clampedScore,
+          canAutoLink,
+          genericUa,
+          tightHandoff,
+          reasonText: reasons.join(' • '),
+        });
+      }
+
+      if (scoredMatches.length === 0) continue;
+      scoredMatches.sort((a, b) => b.confidence - a.confidence || b.anchor.totalDurationSec - a.anchor.totalDurationSec);
+
+      const best = scoredMatches[0];
+      const second = scoredMatches[1];
+      const isAmbiguous = Boolean(second && (best.confidence - second.confidence) < 10);
+
+      if (applyAutoLinks && best.canAutoLink && !isAmbiguous) {
+        setIpAlias(cand.ip, best.anchor.friendlyName, best.anchor.notes || '', {
+          autoLinked: true,
+          confidence: best.confidence,
+          reason: best.reasonText,
+        });
+
+        // Update anchor in memory so any subsequent rotation chains cleanly in the same pass
+        best.anchor.ips.push(cand.ip);
+        for (const iv of cand.intervals) best.anchor.intervals.push(iv);
+        best.anchor.latestSeen = Math.max(best.anchor.latestSeen, cand.lastSeen);
+        best.anchor.earliestSeen = Math.min(best.anchor.earliestSeen, cand.firstSeen);
+        for (const ua of cand.userAgents) best.anchor.userAgents.add(ua);
+        for (const po of cand.playerOsPairs) best.anchor.playerOsPairs.add(po);
+        if (cand.city) best.anchor.cities.add(cand.city.toLowerCase());
+        if (cand.isp) best.anchor.isps.add(cand.isp);
+
+        try {
+          insertEventStmt.run(
+            now,
+            'auto_link',
+            cand.ip,
+            cand.countryCode || 'UN',
+            cand.city || '',
+            cand.primaryPlayer || '',
+            cand.totalDurationSec,
+            `Auto-linked IP ${cand.ip} -> "${best.anchor.friendlyName}" (${best.confidence}% match: ${best.reasonText})`,
+            '/listen'
+          );
+        } catch (_) {}
+
+        autoLinked.push({
+          ip: cand.ip,
+          tag: best.anchor.friendlyName,
+          tagKey: best.anchor.tagKey,
+          confidence: best.confidence,
+          reason: best.reasonText,
+        });
+      } else if (best.confidence >= 68) {
+        suggestions.push({
+          ip: cand.ip,
+          suggestedTag: best.anchor.friendlyName,
+          tagKey: best.anchor.tagKey,
+          anchorIp: best.closestAnchorIp,
+          confidence: best.confidence,
+          reason: best.reasonText,
+          player: cand.primaryPlayer,
+          os: cand.primaryOs,
+          city: cand.city || '',
+          countryCode: cand.countryCode || 'UN',
+          countryName: cand.countryName || 'Unknown',
+          sessionCount: cand.sessionsCount,
+          totalDurationSeconds: cand.totalDurationSec,
+          lastSeen: cand.lastSeen,
+          isActive: cand.isActive,
+        });
+      }
+    }
+
+    suggestions.sort((a, b) => b.confidence - a.confidence || b.totalDurationSeconds - a.totalDurationSeconds);
+    cachedTagSuggestions = suggestions.slice(0, 8);
+    lastAutoReconcileTs = now;
+    lastAutoReconcileMode = mode;
+
+    return {
+      autoLinked,
+      suggestions: cachedTagSuggestions,
+    };
+  } catch (err) {
+    console.error('Error reconciling auto-linked tag rotations:', err);
+    return { autoLinked: [], suggestions: cachedTagSuggestions };
+  }
+}
+
+function getTagRotationSuggestions(sourceMode = 'live', forceReconcile = false) {
+  const mode = sourceMode === 'imported' ? 'live' : (sourceMode || 'live');
+  const now = Date.now();
+  if (forceReconcile || mode !== lastAutoReconcileMode || now - lastAutoReconcileTs >= 30000) {
+    const res = reconcileAutoLinkedTags(mode, { applyAutoLinks: true });
+    return res.suggestions || [];
+  }
+  return cachedTagSuggestions;
 }
 
 /**
@@ -2109,11 +2724,26 @@ function getIpHistory(ip, sourceMode = 'live') {
   const mostRecent = sessions[0];
   const lastExitTrack = mostRecent?.last_track || '';
   const lastExitTrackProgressSec = mostRecent?.last_track_progress_sec || 0;
+  const aliasesMap = getIpAliasesMap();
+  const linkedIpDetails = orderedLinkedIps.map(lip => {
+    const a = aliasesMap[lip];
+    const act = activityByIp.get(lip);
+    return {
+      ip: lip,
+      autoLinked: Boolean(a?.autoLinked),
+      autoLinkConfidence: Number(a?.autoLinkConfidence) || 0,
+      autoLinkReason: a?.autoLinkReason || '',
+      isActive: Number(act?.is_active) === 1,
+      lastSeen: Number(act?.last_seen) || 0,
+      sessions: Number(act?.sessions) || 0,
+    };
+  });
 
   return {
     ip,
     identityKey: identity.identityKey,
     linkedIps: orderedLinkedIps,
+    linkedIpDetails,
     friendlyName: identity.friendlyName || '',
     notes: identity.notes || '',
     isBot,
@@ -3339,6 +3969,10 @@ module.exports = {
   getIpAliasesMap,
   getIpAlias,
   setIpAlias,
+  unlinkIpFromTag,
+  dismissTagSuggestion,
+  reconcileAutoLinkedTags,
+  getTagRotationSuggestions,
   getAdminIpsSet,
   getBotIpsSet,
   isBotIp,
