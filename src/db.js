@@ -2511,6 +2511,594 @@ function getNewListenerRetentionSummary(rangeMinutes = 1440, sourceMode = null) 
   }
 }
 
+/**
+ * Computes a rich Listener Habit Summary strictly for the Top N (default & max 10)
+ * human listeners (excluding Station Admin and bots).
+ * Analyzes time-of-day windows, daypart preferences, Mon-Sun day-of-week rhythm,
+ * weekday vs. weekend split, session depth, cadence/consistency, and device loyalty.
+ */
+function getTopListenerHabitSummary(limit = 10, sourceMode = 'live', options = {}) {
+  const safeLimit = Math.min(10, Math.max(1, Number(limit) || 10));
+  const sortBy = options.sortBy === 'sessions' ? 'sessions' : 'total_time';
+  const rangeMinutes = Math.max(0, Number(options.rangeMinutes) || 0);
+  const now = Date.now();
+  const since = rangeMinutes > 0 ? now - rangeMinutes * 60 * 1000 : 0;
+  const sevenDaysAgo = now - 7 * 24 * 3600 * 1000;
+
+  const DAY_NAMES_MON = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+  const DAY_SHORT_MON = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  const DAYPART_DEFS = [
+    { key: 'morning', label: 'Morning Drive', shortLabel: 'Morning', emoji: '🌅', hoursLabel: '06:00–11:00' },
+    { key: 'midday', label: 'Midday / Work', shortLabel: 'Midday', emoji: '☀️', hoursLabel: '11:00–17:00' },
+    { key: 'evening', label: 'Evening Prime', shortLabel: 'Evening', emoji: '🌆', hoursLabel: '17:00–23:00' },
+    { key: 'lateNight', label: 'Late Night', shortLabel: 'Late Night', emoji: '🌙', hoursLabel: '23:00–06:00' },
+  ];
+
+  const getDaypartKey = (hour) => {
+    if (hour >= 6 && hour < 11) return 'morning';
+    if (hour >= 11 && hour < 17) return 'midday';
+    if (hour >= 17 && hour < 23) return 'evening';
+    return 'lateNight';
+  };
+
+  const formatHour = (h) => `${String(((h % 24) + 24) % 24).padStart(2, '0')}:00`;
+
+  const formatLocalDateKey = (ts) => {
+    const d = new Date(ts);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  };
+
+  const formatDurBrief = (sec) => {
+    const s = Math.max(0, Math.round(Number(sec) || 0));
+    if (s < 60) return `${s}s`;
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    if (h > 0) return m > 0 ? `${h}h ${m}m` : `${h}h`;
+    return `${m}m`;
+  };
+
+  const computePreferredWindow = (hourlyArr) => {
+    let bestStart = 0;
+    let bestSum = -1;
+    for (let h = 0; h < 24; h++) {
+      const sum3 = hourlyArr[h] + hourlyArr[(h + 1) % 24] + hourlyArr[(h + 2) % 24];
+      if (sum3 > bestSum) {
+        bestSum = sum3;
+        bestStart = h;
+      }
+    }
+    let peakHour = 0;
+    let peakVal = -1;
+    for (let h = 0; h < 24; h++) {
+      if (hourlyArr[h] > peakVal) {
+        peakVal = hourlyArr[h];
+        peakHour = h;
+      }
+    }
+    return {
+      peakHour,
+      peakHourLabel: formatHour(peakHour),
+      windowStartHour: bestStart,
+      windowEndHour: (bestStart + 3) % 24,
+      preferredWindow: `${formatHour(bestStart)}–${formatHour(bestStart + 3)}`,
+    };
+  };
+
+  const emptyResult = {
+    limit: safeLimit,
+    sortBy,
+    rangeMinutes,
+    cohort: {
+      count: 0,
+      totalHumanListeners: 0,
+      totalDurationSeconds: 0,
+      totalStationDurationSeconds: 0,
+      stationSharePct: 0,
+      avgDurationSeconds: 0,
+      avgSessionsPerListener: 0,
+      avgActiveDays: 0,
+      activeNowCount: 0,
+      dominantDaypart: DAYPART_DEFS[1],
+      dominantDaypartPct: 0,
+      peakHour: 0,
+      peakHourLabel: '--:--',
+      preferredWindow: '--:--',
+      weekdayPct: 0,
+      weekendPct: 0,
+      topDay: '—',
+      topDayShort: '—',
+      hourlyMinutes: new Array(24).fill(0),
+      dowMinutes: new Array(7).fill(0),
+      daypartShares: { morning: 0, midday: 0, evening: 0, lateNight: 0 },
+      topDevices: [],
+      headlineInsight: 'Not enough human listening history recorded yet to profile Top 10 habits.',
+    },
+    listeners: [],
+  };
+
+  try {
+    const humanFilterSql = `
+      source_mode = ?
+      AND (? = 0 OR last_seen >= ?)
+      AND ip NOT IN (${ADMIN_IP_SUBQUERY})
+      AND (
+        category != 'Bot / Ripper'
+        AND ip NOT IN (SELECT ip FROM bot_ips)
+        AND LOWER(user_agent) NOT LIKE '%bot%'
+        AND LOWER(user_agent) NOT LIKE '%onlineradiobox%'
+        AND LOWER(user_agent) NOT LIKE '%crawler%'
+        AND LOWER(user_agent) NOT LIKE '%spider%'
+        AND LOWER(user_agent) NOT LIKE '%streamripper%'
+      )
+    `;
+
+    const stationTotalsRow = db.prepare(`
+      SELECT
+        COUNT(DISTINCT ip) as total_human_listeners,
+        COALESCE(SUM(duration_seconds), 0) as total_station_seconds
+      FROM listener_sessions
+      WHERE ${humanFilterSql}
+        AND duration_seconds > 0
+    `).get(sourceMode, since, since);
+
+    const totalHumanListeners = Number(stationTotalsRow?.total_human_listeners) || 0;
+    const totalStationDurationSeconds = Number(stationTotalsRow?.total_station_seconds) || 0;
+
+    const topRows = db.prepare(`
+      SELECT
+        ip,
+        COUNT(*) as session_count,
+        SUM(duration_seconds) as total_duration_seconds,
+        ROUND(AVG(duration_seconds)) as avg_duration_seconds,
+        MAX(duration_seconds) as longest_session_seconds,
+        MIN(duration_seconds) as shortest_session_seconds,
+        MIN(first_seen) as first_seen,
+        MAX(last_seen) as last_seen,
+        MAX(is_active) as is_active
+      FROM listener_sessions
+      WHERE ${humanFilterSql}
+      GROUP BY ip
+      HAVING SUM(duration_seconds) > 0
+      ORDER BY
+        CASE WHEN ? = 'sessions' THEN session_count ELSE total_duration_seconds END DESC,
+        CASE WHEN ? = 'sessions' THEN total_duration_seconds ELSE session_count END DESC
+      LIMIT ?
+    `).all(sourceMode, since, since, sortBy, sortBy, safeLimit);
+
+    if (!topRows || topRows.length === 0) {
+      return emptyResult;
+    }
+
+    const aliases = getIpAliasesMap();
+    const ips = topRows.map(r => r.ip);
+    const placeholders = ips.map(() => '?').join(',');
+
+    const allSessions = db.prepare(`
+      SELECT
+        ip,
+        first_seen,
+        last_seen,
+        duration_seconds,
+        is_active,
+        player,
+        category,
+        os,
+        city,
+        country_code,
+        country_name
+      FROM listener_sessions
+      WHERE ${humanFilterSql}
+        AND ip IN (${placeholders})
+      ORDER BY first_seen ASC
+    `).all(sourceMode, since, since, ...ips);
+
+    const sessionsByIp = new Map();
+    for (const s of allSessions) {
+      if (!sessionsByIp.has(s.ip)) sessionsByIp.set(s.ip, []);
+      sessionsByIp.get(s.ip).push(s);
+    }
+
+    const cohortHourlyMinutes = new Array(24).fill(0);
+    const cohortDowMinutes = new Array(7).fill(0);
+    const cohortDaypartMinutes = { morning: 0, midday: 0, evening: 0, lateNight: 0 };
+    const cohortDeviceMap = new Map();
+    let cohortTotalDurationSec = 0;
+    let cohortTotalSessions = 0;
+    let cohortTotalActiveDays = 0;
+    let cohortActiveNowCount = 0;
+
+    const listeners = topRows.map((row, idx) => {
+      const ip = row.ip;
+      const ipSessions = sessionsByIp.get(ip) || [];
+      const sessionCount = Number(row.session_count) || ipSessions.length || 1;
+      const totalDurationSeconds = Number(row.total_duration_seconds) || 0;
+      const avgDurationSeconds = Number(row.avg_duration_seconds) || Math.round(totalDurationSeconds / Math.max(1, sessionCount));
+      const longestSessionSeconds = Number(row.longest_session_seconds) || 0;
+      const shortestSessionSeconds = Number(row.shortest_session_seconds) || 0;
+      const firstSeen = Number(row.first_seen) || 0;
+      const lastSeen = Number(row.last_seen) || 0;
+      const isActive = Number(row.is_active) === 1;
+
+      const hourlyMinutes = new Array(24).fill(0);
+      const dowMinutes = new Array(7).fill(0);
+      const dowSessions = new Array(7).fill(0);
+      const daypartMinutes = { morning: 0, midday: 0, evening: 0, lateNight: 0 };
+      const activeDateSet = new Set();
+      const activeDateLast7Set = new Set();
+      const deviceStats = new Map();
+      const durations = [];
+
+      let latestCity = '';
+      let latestCountryCode = 'UN';
+      let latestCountryName = 'Unknown';
+      let latestGeoTs = -1;
+
+      for (const s of ipSessions) {
+        const durSec = Math.max(1, Number(s.duration_seconds) || 0);
+        durations.push(durSec);
+
+        const sLast = Number(s.last_seen) || now;
+        const sFirstRaw = Number(s.first_seen) || (sLast - durSec * 1000);
+        const sStart = sFirstRaw > 0 && sFirstRaw <= sLast ? sFirstRaw : Math.max(0, sLast - durSec * 1000);
+        const sEnd = Math.max(sStart + 1000, sLast);
+
+        // Track active calendar dates and session start day-of-week
+        const startDateKey = formatLocalDateKey(sStart);
+        activeDateSet.add(startDateKey);
+        if (sEnd >= sevenDaysAgo) activeDateLast7Set.add(formatLocalDateKey(sEnd));
+
+        const startDate = new Date(sStart);
+        const startDowMon = (startDate.getDay() + 6) % 7;
+        dowSessions[startDowMon]++;
+
+        // Distribute actual listening minutes proportionally across clock hours spanned
+        const spanMs = Math.max(1000, sEnd - sStart);
+        const maxWalkMs = 48 * 3600 * 1000;
+        const effectiveSpanMs = Math.min(spanMs, maxWalkMs);
+        const effectiveStart = sEnd - effectiveSpanMs;
+        const scale = (durSec / 60) / (effectiveSpanMs / 60000);
+
+        let cursor = effectiveStart;
+        let guard = 0;
+        while (cursor < sEnd && guard < 60) {
+          guard++;
+          const d = new Date(cursor);
+          const nextHourBoundary = new Date(
+            d.getFullYear(),
+            d.getMonth(),
+            d.getDate(),
+            d.getHours() + 1,
+            0,
+            0,
+            0
+          ).getTime();
+          const sliceEnd = Math.min(sEnd, Math.max(cursor + 1000, nextHourBoundary));
+          const sliceMins = ((sliceEnd - cursor) / 60000) * scale;
+          const h = d.getHours();
+          const dowMon = (d.getDay() + 6) % 7;
+          const dpKey = getDaypartKey(h);
+
+          hourlyMinutes[h] += sliceMins;
+          dowMinutes[dowMon] += sliceMins;
+          daypartMinutes[dpKey] += sliceMins;
+
+          cohortHourlyMinutes[h] += sliceMins;
+          cohortDowMinutes[dowMon] += sliceMins;
+          cohortDaypartMinutes[dpKey] += sliceMins;
+
+          cursor = sliceEnd;
+        }
+
+        // Device / player loyalty tracking
+        const player = (s.player || 'Audio Client').trim() || 'Audio Client';
+        const os = (s.os || 'Unknown').trim() || 'Unknown';
+        const category = (s.category || 'Client').trim() || 'Client';
+        if (!deviceStats.has(player)) {
+          deviceStats.set(player, { player, os, category, sessions: 0, durationSeconds: 0 });
+        }
+        const dev = deviceStats.get(player);
+        dev.sessions++;
+        dev.durationSeconds += durSec;
+
+        if (!cohortDeviceMap.has(player)) {
+          cohortDeviceMap.set(player, { player, category, listeners: new Set(), durationSeconds: 0 });
+        }
+        const cDev = cohortDeviceMap.get(player);
+        cDev.listeners.add(ip);
+        cDev.durationSeconds += durSec;
+
+        // Pick best/latest geolocation
+        const candCity = (s.city || '').trim();
+        const isGoodCity = candCity && candCity !== 'Unknown' && candCity !== 'Unknown City' && !candCity.startsWith('Unresolved');
+        const prevIsGoodCity = latestCity && latestCity !== 'Unknown' && latestCity !== 'Unknown City' && !latestCity.startsWith('Unresolved');
+        if (sLast >= latestGeoTs && (isGoodCity || !prevIsGoodCity)) {
+          latestGeoTs = sLast;
+          latestCity = candCity || latestCity;
+          latestCountryCode = s.country_code || latestCountryCode || 'UN';
+          latestCountryName = s.country_name || latestCountryName || 'Unknown';
+        }
+      }
+
+      // Median duration
+      durations.sort((a, b) => a - b);
+      const mid = Math.floor(durations.length / 2);
+      const medianDurationSeconds = durations.length === 0
+        ? avgDurationSeconds
+        : (durations.length % 2 === 1 ? durations[mid] : Math.round((durations[mid - 1] + durations[mid]) / 2));
+
+      // Inter-session gap (median hours between visits)
+      const gapHoursList = [];
+      for (let i = 1; i < ipSessions.length; i++) {
+        const prevStart = Number(ipSessions[i - 1].first_seen) || 0;
+        const currStart = Number(ipSessions[i].first_seen) || 0;
+        if (currStart > prevStart) {
+          gapHoursList.push((currStart - prevStart) / 3600000);
+        }
+      }
+      gapHoursList.sort((a, b) => a - b);
+      const medianGapHours = gapHoursList.length > 0
+        ? Number(gapHoursList[Math.floor(gapHoursList.length / 2)].toFixed(1))
+        : null;
+
+      // Time-of-day & daypart shares
+      const totalAttributedMins = hourlyMinutes.reduce((acc, v) => acc + v, 0) || 1;
+      const daypartShares = {
+        morning: Math.round((daypartMinutes.morning / totalAttributedMins) * 100),
+        midday: Math.round((daypartMinutes.midday / totalAttributedMins) * 100),
+        evening: Math.round((daypartMinutes.evening / totalAttributedMins) * 100),
+        lateNight: Math.round((daypartMinutes.lateNight / totalAttributedMins) * 100),
+      };
+      const primaryDaypartDef = DAYPART_DEFS.reduce(
+        (best, def) => (daypartMinutes[def.key] > daypartMinutes[best.key] ? def : best),
+        DAYPART_DEFS[0]
+      );
+      const primaryDaypartPct = daypartShares[primaryDaypartDef.key] || 0;
+      const win = computePreferredWindow(hourlyMinutes);
+
+      // Day-of-week & weekday vs weekend split
+      const weekdayMins = dowMinutes[0] + dowMinutes[1] + dowMinutes[2] + dowMinutes[3] + dowMinutes[4];
+      const weekendMins = dowMinutes[5] + dowMinutes[6];
+      const totalDowMins = weekdayMins + weekendMins || 1;
+      const weekdayPct = Math.round((weekdayMins / totalDowMins) * 100);
+      const weekendPct = Math.max(0, 100 - weekdayPct);
+
+      let favDayIdx = 0;
+      for (let i = 1; i < 7; i++) {
+        if (dowMinutes[i] > dowMinutes[favDayIdx]) favDayIdx = i;
+      }
+      const favoriteDay = DAY_NAMES_MON[favDayIdx];
+      const favoriteDayShort = DAY_SHORT_MON[favDayIdx];
+
+      let scheduleRhythm = 'All-Week Regular';
+      if (weekdayPct >= 75) scheduleRhythm = 'Weekday Routine';
+      else if (weekendPct >= 55) scheduleRhythm = 'Weekend Listener';
+
+      // Consistency & cadence
+      const activeDays = Math.max(1, activeDateSet.size);
+      const activeDaysLast7 = activeDateLast7Set.size;
+      const spanDays = Math.max(1, Math.ceil((Math.max(lastSeen, firstSeen) - firstSeen) / (24 * 3600 * 1000)) + 1);
+      const activeDayRatio = Math.min(1, activeDays / Math.min(spanDays, 30));
+      const avgSessionsPerActiveDay = Number((sessionCount / activeDays).toFixed(1));
+
+      let cadenceLabel = 'Steady Regular';
+      if (sessionCount === 1) {
+        cadenceLabel = avgDurationSeconds >= 3600 ? 'Single Marathon' : 'Single Visit';
+      } else if (activeDaysLast7 >= 5 || (activeDays >= 4 && activeDayRatio >= 0.72)) {
+        cadenceLabel = 'Daily Habit';
+      } else if (activeDaysLast7 >= 3 || (activeDays >= 3 && activeDayRatio >= 0.4)) {
+        cadenceLabel = 'Several× / Week';
+      } else if (medianGapHours !== null && medianGapHours <= 18) {
+        cadenceLabel = 'Multi-Daily';
+      } else if (activeDays >= 2) {
+        cadenceLabel = 'Weekly Ritual';
+      } else {
+        cadenceLabel = 'Multi-Session Day';
+      }
+
+      // Session style
+      let sessionStyle = 'Steady Regular';
+      if (avgDurationSeconds >= 5400) sessionStyle = 'Marathon Streamer';
+      else if (avgDurationSeconds >= 1800) sessionStyle = 'Long-Form Listener';
+      else if (avgDurationSeconds >= 600) sessionStyle = 'Mid-Length Sessions';
+      else sessionStyle = 'Quick Drop-In';
+
+      // Device loyalty
+      const sortedDevices = Array.from(deviceStats.values()).sort((a, b) => b.durationSeconds - a.durationSeconds || b.sessions - a.sessions);
+      const topDevice = sortedDevices[0] || { player: 'Audio Client', os: 'Unknown', category: 'Client', sessions: sessionCount, durationSeconds: totalDurationSeconds };
+      const deviceLoyaltyPct = Math.round((topDevice.sessions / Math.max(1, sessionCount)) * 100);
+      const devices = sortedDevices.slice(0, 3).map(d => ({
+        player: d.player,
+        os: d.os,
+        category: d.category,
+        sessions: d.sessions,
+        sharePct: Math.round((d.sessions / Math.max(1, sessionCount)) * 100),
+      }));
+
+      // Habit Archetype persona tag
+      let archetype;
+      if (weekendPct >= 60 && sessionCount >= 2) {
+        archetype = { emoji: '📅', label: 'Weekend Ritualist', tone: 'purple' };
+      } else if (avgDurationSeconds >= 5400 && activeDays >= 3) {
+        archetype = { emoji: '🎧', label: 'Marathon Devotee', tone: 'amber' };
+      } else if (primaryDaypartDef.key === 'morning') {
+        archetype = {
+          emoji: '🌅',
+          label: weekdayPct >= 70 ? 'Morning Workday Regular' : 'Morning Listener',
+          tone: 'amber',
+        };
+      } else if (primaryDaypartDef.key === 'midday') {
+        archetype = {
+          emoji: '☀️',
+          label: weekdayPct >= 70 ? 'Midday Work Companion' : 'Midday Streamer',
+          tone: 'cyan',
+        };
+      } else if (primaryDaypartDef.key === 'evening') {
+        archetype = { emoji: '🌆', label: 'Evening Prime Regular', tone: 'emerald' };
+      } else {
+        archetype = { emoji: '🌙', label: 'Late-Night Owl', tone: 'indigo' };
+      }
+
+      const stationSharePct = totalStationDurationSeconds > 0
+        ? Number(((totalDurationSeconds / totalStationDurationSeconds) * 100).toFixed(1))
+        : 0;
+
+      // Natural-language habit summary sentence
+      const rhythmPhrase = weekdayPct >= 75
+        ? `mostly on weekdays (${weekdayPct}% Mon–Fri)`
+        : (weekendPct >= 55 ? `mainly on weekends (${weekendPct}% Sat–Sun)` : `across both weekdays & weekends`);
+      const peakDayPhrase = activeDays >= 2 ? `, peaking on ${favoriteDay}s` : ` (${favoriteDay})`;
+      const loyaltyPhrase = deviceStats.size === 1
+        ? `exclusively on ${topDevice.player}`
+        : `primarily on ${topDevice.player} (${deviceLoyaltyPct}% of visits across ${deviceStats.size} devices)`;
+      const habitSummary = `Tunes in during ${primaryDaypartDef.label} (${win.preferredWindow}) ${rhythmPhrase}${peakDayPhrase}. Averages ${formatDurBrief(avgDurationSeconds)}/visit across ${sessionCount} session${sessionCount === 1 ? '' : 's'} (${activeDays} active day${activeDays === 1 ? '' : 's'}), listening ${loyaltyPhrase}.`;
+
+      cohortTotalDurationSec += totalDurationSeconds;
+      cohortTotalSessions += sessionCount;
+      cohortTotalActiveDays += activeDays;
+      if (isActive) cohortActiveNowCount++;
+
+      return {
+        rank: idx + 1,
+        ip,
+        friendlyName: aliases[ip]?.friendlyName || '',
+        notes: aliases[ip]?.notes || '',
+        city: latestCity || 'Unknown',
+        countryCode: latestCountryCode,
+        countryName: latestCountryName,
+        isActive,
+        firstSeen,
+        lastSeen,
+        sessionCount,
+        totalDurationSeconds,
+        avgDurationSeconds,
+        medianDurationSeconds,
+        longestSessionSeconds,
+        shortestSessionSeconds,
+        stationSharePct,
+        activeDays,
+        activeDaysLast7,
+        avgSessionsPerActiveDay,
+        medianGapHours,
+        cadenceLabel,
+        sessionStyle,
+        primaryDaypart: primaryDaypartDef.label,
+        primaryDaypartKey: primaryDaypartDef.key,
+        primaryDaypartEmoji: primaryDaypartDef.emoji,
+        primaryDaypartPct,
+        daypartShares,
+        peakHour: win.peakHour,
+        peakHourLabel: win.peakHourLabel,
+        preferredWindow: win.preferredWindow,
+        hourlyMinutes: hourlyMinutes.map(m => Number(m.toFixed(1))),
+        dowMinutes: dowMinutes.map(m => Number(m.toFixed(1))),
+        dowSessions,
+        favoriteDay,
+        favoriteDayShort,
+        weekdayPct,
+        weekendPct,
+        scheduleRhythm,
+        primaryPlayer: topDevice.player,
+        primaryOs: topDevice.os,
+        primaryCategory: topDevice.category,
+        deviceLoyaltyPct,
+        deviceCount: deviceStats.size,
+        devices,
+        archetype,
+        habitSummary,
+      };
+    });
+
+    // Cohort-level Top 10 summary
+    const cohortCount = listeners.length;
+    const cohortStationSharePct = totalStationDurationSeconds > 0
+      ? Number(((cohortTotalDurationSec / totalStationDurationSeconds) * 100).toFixed(1))
+      : 0;
+    const cohortAvgDurationSeconds = cohortTotalSessions > 0
+      ? Math.round(cohortTotalDurationSec / cohortTotalSessions)
+      : 0;
+    const cohortAvgSessions = Number((cohortTotalSessions / Math.max(1, cohortCount)).toFixed(1));
+    const cohortAvgActiveDays = Number((cohortTotalActiveDays / Math.max(1, cohortCount)).toFixed(1));
+
+    const cohortTotalMins = cohortHourlyMinutes.reduce((a, b) => a + b, 0) || 1;
+    const cohortDaypartShares = {
+      morning: Math.round((cohortDaypartMinutes.morning / cohortTotalMins) * 100),
+      midday: Math.round((cohortDaypartMinutes.midday / cohortTotalMins) * 100),
+      evening: Math.round((cohortDaypartMinutes.evening / cohortTotalMins) * 100),
+      lateNight: Math.round((cohortDaypartMinutes.lateNight / cohortTotalMins) * 100),
+    };
+    const dominantDaypart = DAYPART_DEFS.reduce(
+      (best, def) => (cohortDaypartMinutes[def.key] > cohortDaypartMinutes[best.key] ? def : best),
+      DAYPART_DEFS[0]
+    );
+    const dominantDaypartPct = cohortDaypartShares[dominantDaypart.key] || 0;
+    const cohortWin = computePreferredWindow(cohortHourlyMinutes);
+
+    const cohortWeekdayMins = cohortDowMinutes.slice(0, 5).reduce((a, b) => a + b, 0);
+    const cohortWeekendMins = cohortDowMinutes[5] + cohortDowMinutes[6];
+    const cohortDowTotal = cohortWeekdayMins + cohortWeekendMins || 1;
+    const cohortWeekdayPct = Math.round((cohortWeekdayMins / cohortDowTotal) * 100);
+    const cohortWeekendPct = Math.max(0, 100 - cohortWeekdayPct);
+
+    let cohortTopDayIdx = 0;
+    for (let i = 1; i < 7; i++) {
+      if (cohortDowMinutes[i] > cohortDowMinutes[cohortTopDayIdx]) cohortTopDayIdx = i;
+    }
+
+    const topDevices = Array.from(cohortDeviceMap.values())
+      .map(d => ({
+        player: d.player,
+        category: d.category,
+        listenerCount: d.listeners.size,
+        durationSeconds: Math.round(d.durationSeconds),
+        sharePct: cohortTotalDurationSec > 0 ? Math.round((d.durationSeconds / cohortTotalDurationSec) * 100) : 0,
+      }))
+      .sort((a, b) => b.durationSeconds - a.durationSeconds)
+      .slice(0, 4);
+
+    const topDeviceLead = topDevices[0]?.player || 'Audio Client';
+    const cohortRhythmDesc = cohortWeekdayPct >= 70
+      ? `skewing strongly toward weekdays (${cohortWeekdayPct}% Mon–Fri)`
+      : (cohortWeekendPct >= 50 ? `leaning heavily into weekends (${cohortWeekendPct}% Sat–Sun)` : `spread steadily across weekdays (${cohortWeekdayPct}%) and weekends (${cohortWeekendPct}%)`);
+
+    const headlineInsight = `Your Top ${cohortCount} listeners generate ${cohortStationSharePct}% of all station listening hours (${formatDurBrief(cohortTotalDurationSec)}), tuning in most heavily during ${dominantDaypart.label} (${cohortWin.preferredWindow}) and ${cohortRhythmDesc}. Top platform: ${topDeviceLead}.`;
+
+    return {
+      limit: safeLimit,
+      sortBy,
+      rangeMinutes,
+      cohort: {
+        count: cohortCount,
+        totalHumanListeners,
+        totalDurationSeconds: cohortTotalDurationSec,
+        totalStationDurationSeconds,
+        stationSharePct: cohortStationSharePct,
+        avgDurationSeconds: cohortAvgDurationSeconds,
+        avgSessionsPerListener: cohortAvgSessions,
+        avgActiveDays: cohortAvgActiveDays,
+        activeNowCount: cohortActiveNowCount,
+        dominantDaypart,
+        dominantDaypartPct,
+        peakHour: cohortWin.peakHour,
+        peakHourLabel: cohortWin.peakHourLabel,
+        preferredWindow: cohortWin.preferredWindow,
+        weekdayPct: cohortWeekdayPct,
+        weekendPct: cohortWeekendPct,
+        topDay: DAY_NAMES_MON[cohortTopDayIdx],
+        topDayShort: DAY_SHORT_MON[cohortTopDayIdx],
+        hourlyMinutes: cohortHourlyMinutes.map(m => Number(m.toFixed(1))),
+        dowMinutes: cohortDowMinutes.map(m => Number(m.toFixed(1))),
+        daypartShares: cohortDaypartShares,
+        topDevices,
+        headlineInsight,
+      },
+      listeners,
+    };
+  } catch (err) {
+    console.error('Error computing Top 10 listener habit summary:', err);
+    return emptyResult;
+  }
+}
+
 module.exports = {
   db,
   getConfig,
@@ -2521,6 +3109,7 @@ module.exports = {
   getHistoricalBreakdowns,
   getTimeOfDayProfile,
   getTopReturningListeners,
+  getTopListenerHabitSummary,
   getNewListenerRetentionSummary,
   getListenersHistoricalSummary,
   getAggregatedStats,

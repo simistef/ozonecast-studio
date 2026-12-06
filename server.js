@@ -13,6 +13,7 @@ const {
   getHistoricalBreakdowns,
   getTimeOfDayProfile,
   getTopReturningListeners,
+  getTopListenerHabitSummary,
   getNewListenerRetentionSummary,
   getListenersHistoricalSummary,
   getAggregatedStats,
@@ -531,6 +532,12 @@ app.get('/api/dashboard', async (req, res) => {
     const timeOfDay = getTimeOfDayProfile(modeForHistory, true);
     const returningSortBy = req.query.returningSortBy || config.returningSortBy || 'total_time';
     const topReturningListeners = getTopReturningListeners(5, modeForHistory, returningSortBy);
+    const habitRangeMinutes = Math.max(0, parseInt(req.query.habitRangeMinutes, 10) || 0);
+    const habitSortBy = req.query.habitSortBy === 'sessions' ? 'sessions' : 'total_time';
+    const topListenerHabits = getTopListenerHabitSummary(10, modeForHistory, {
+      sortBy: habitSortBy,
+      rangeMinutes: habitRangeMinutes,
+    });
 
     // Collect bot activity for dedicated bottom bot card
     const botActivity = getBotActivity(1440, modeForHistory);
@@ -670,6 +677,7 @@ app.get('/api/dashboard', async (req, res) => {
       detractorSummary: breakdowns24h.detractorSummary || getDetractorSummary(1440, modeForHistory, true),
       timeOfDay,
       topReturningListeners,
+      topListenerHabits,
       listenerRetention: getNewListenerRetentionSummary(1440, modeForHistory),
       history,
       trackChanges,
@@ -734,6 +742,21 @@ app.get('/api/listeners/retention', (req, res) => {
     res.json({ ok: true, rangeMinutes: range, retention });
   } catch (err) {
     console.error('Error fetching listener retention:', err);
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// API: Top 10 Listener Habit Summary (strictly Top 10 only)
+app.get('/api/listeners/habits', (req, res) => {
+  try {
+    const rangeMinutes = Math.max(0, parseInt(req.query.range, 10) || 0);
+    const sortBy = req.query.sortBy === 'sessions' ? 'sessions' : 'total_time';
+    const rawMode = req.query.mode || latestState.activeSourceMode || 'live';
+    const mode = rawMode === 'imported' ? 'live' : rawMode;
+    const habits = getTopListenerHabitSummary(10, mode, { sortBy, rangeMinutes });
+    res.json({ ok: true, limit: 10, rangeMinutes, sortBy, habits });
+  } catch (err) {
+    console.error('Error fetching Top 10 listener habits:', err);
     res.status(500).json({ ok: false, error: err.message });
   }
 });

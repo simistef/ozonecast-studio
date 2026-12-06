@@ -95,7 +95,7 @@ function seedSimulationHistory() {
     insertSnap.run(ts, count, Math.max(5, count - 1), runningPeak, track);
   }
 
-  // Seed historical returning listener sessions for Top 5 Returning Listeners in simulation mode
+  // Seed historical returning listener sessions for Top 10 Listener Habit Summary & Top 5 Returning Listeners in simulation mode
   const returningProfiles = [
     {
       ip: '86.124.118.42',
@@ -110,6 +110,8 @@ function seedSimulationHistory() {
       lon: 25.77,
       sessions: 14,
       avgSec: 4620,
+      preferredHour: 8,
+      pattern: 'weekday',
     },
     {
       ip: '86.120.140.22',
@@ -124,6 +126,8 @@ function seedSimulationHistory() {
       lon: 26.10,
       sessions: 11,
       avgSec: 5180,
+      preferredHour: 13,
+      pattern: 'weekday',
     },
     {
       ip: '79.112.44.185',
@@ -138,6 +142,8 @@ function seedSimulationHistory() {
       lon: 23.60,
       sessions: 9,
       avgSec: 3940,
+      preferredHour: 19,
+      pattern: 'allweek',
     },
     {
       ip: '82.132.219.44',
@@ -152,6 +158,8 @@ function seedSimulationHistory() {
       lon: -0.13,
       sessions: 8,
       avgSec: 3410,
+      preferredHour: 20,
+      pattern: 'allweek',
     },
     {
       ip: '91.198.174.192',
@@ -164,8 +172,90 @@ function seedSimulationHistory() {
       city: 'Amsterdam',
       lat: 52.37,
       lon: 4.90,
-      sessions: 6,
+      sessions: 7,
       avgSec: 2890,
+      preferredHour: 14,
+      pattern: 'weekday',
+    },
+    {
+      ip: '212.58.244.23',
+      ua: 'Sonos/79.1-53290 (ZP120)',
+      player: 'Sonos Smart Speaker',
+      category: 'Smart Speaker',
+      os: 'Sonos OS',
+      cc: 'GB',
+      cn: 'United Kingdom',
+      city: 'Manchester',
+      lat: 53.48,
+      lon: -2.24,
+      sessions: 6,
+      avgSec: 4200,
+      preferredHour: 11,
+      pattern: 'weekend',
+    },
+    {
+      ip: '188.25.102.61',
+      ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_6) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15',
+      player: 'Safari (Web)',
+      category: 'Web Browser',
+      os: 'macOS',
+      cc: 'RO',
+      cn: 'Romania',
+      city: 'Timișoara',
+      lat: 45.75,
+      lon: 21.23,
+      sessions: 8,
+      avgSec: 2450,
+      preferredHour: 23,
+      pattern: 'allweek',
+    },
+    {
+      ip: '145.239.88.14',
+      ua: 'TuneIn Radio/34.2 (Android 14; Pixel 8 Pro; ExoPlayerLib/2.19.1)',
+      player: 'TuneIn Radio',
+      category: 'Mobile / Native',
+      os: 'Android',
+      cc: 'FR',
+      cn: 'France',
+      city: 'Paris',
+      lat: 48.86,
+      lon: 2.35,
+      sessions: 7,
+      avgSec: 2150,
+      preferredHour: 7,
+      pattern: 'weekday',
+    },
+    {
+      ip: '138.201.81.199',
+      ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
+      player: 'Chrome (Web)',
+      category: 'Web Browser',
+      os: 'macOS',
+      cc: 'DE',
+      cn: 'Germany',
+      city: 'Berlin',
+      lat: 52.52,
+      lon: 13.40,
+      sessions: 5,
+      avgSec: 3600,
+      preferredHour: 18,
+      pattern: 'weekend',
+    },
+    {
+      ip: '176.58.119.26',
+      ua: 'RadioGarden/4.10.2 (iOS 17.6; iPhone15,3)',
+      player: 'Radio Garden',
+      category: 'Mobile / Native',
+      os: 'iOS',
+      cc: 'DE',
+      cn: 'Germany',
+      city: 'Munich',
+      lat: 48.14,
+      lon: 11.58,
+      sessions: 6,
+      avgSec: 1980,
+      preferredHour: 15,
+      pattern: 'weekday',
     },
   ];
 
@@ -179,10 +269,30 @@ function seedSimulationHistory() {
   `);
 
   for (const prof of returningProfiles) {
-    for (let s = 1; s <= prof.sessions - 1; s++) {
-      const endTs = now - s * 5.5 * 3600 * 1000;
+    let dayOffset = 1;
+    let seeded = 0;
+    const targetCount = Math.max(1, prof.sessions - 1);
+    while (seeded < targetCount && dayOffset < 45) {
+      const candidate = new Date(now - dayOffset * 24 * 3600 * 1000);
+      const dow = candidate.getDay(); // 0=Sun, 6=Sat
+      const isWeekend = dow === 0 || dow === 6;
+      const matchesPattern =
+        prof.pattern === 'allweek' ||
+        (prof.pattern === 'weekday' && !isWeekend) ||
+        (prof.pattern === 'weekend' && isWeekend);
+      dayOffset++;
+      if (!matchesPattern) continue;
+
+      seeded++;
+      const s = seeded;
+      const hourJitter = ((s * 5) % 3) - 1; // -1, 0, +1 hour around preferredHour
+      const startHour = ((prof.preferredHour + hourJitter) + 24) % 24;
+      candidate.setHours(startHour, (s * 13) % 50, 0, 0);
+      const startTs = candidate.getTime();
       const dur = Math.round(prof.avgSec * (0.75 + ((s * 17) % 50) / 100));
-      const startTs = endTs - dur * 1000;
+      const endTs = Math.min(now - 60000, startTs + dur * 1000);
+      if (endTs <= startTs) continue;
+
       const track = TRACK_ROTATION[(s * 3 + prof.sessions) % TRACK_ROTATION.length];
       const progressPhases = [
         18 + (s % 12),        // intro: 18-30s

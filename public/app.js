@@ -11,6 +11,8 @@
   let timeOfDayDayMode = localStorage.getItem('ozonecast_time_of_day_day') || 'all'; // 'all' | 'weekdays' | 'weekend' | 'mon' | 'tue' | ...
   let detractorScopeMode = localStorage.getItem('ozonecast_detractor_scope') || 'past_24h';
   let returningSortMode = localStorage.getItem('ozonecast_returning_sort') || 'total_time'; // 'total_time' | 'sessions'
+  let habitScopeMode = localStorage.getItem('ozonecast_habit_scope') || 'all_time'; // 'all_time' | 'past_30d' | 'past_7d'
+  let habitSortMode = localStorage.getItem('ozonecast_habit_sort') || 'total_time'; // 'total_time' | 'sessions'
   let tableSearchQuery = '';
   let tableCategoryFilter = 'ALL';
   let tableBadgeFilter = 'ALL';
@@ -380,9 +382,18 @@
     }, 3400);
   }
 
+  function getHabitRangeMinutes(scope) {
+    if (scope === 'past_7d') return 10080;
+    if (scope === 'past_30d') return 43200;
+    return 0;
+  }
+
   async function fetchDashboard() {
     try {
-      const res = await fetch(`/api/dashboard?rangeMinutes=${selectedRangeMinutes}&returningSortBy=${encodeURIComponent(returningSortMode)}`);
+      const habitRangeMinutes = getHabitRangeMinutes(habitScopeMode);
+      const res = await fetch(
+        `/api/dashboard?rangeMinutes=${selectedRangeMinutes}&returningSortBy=${encodeURIComponent(returningSortMode)}&habitRangeMinutes=${habitRangeMinutes}&habitSortBy=${encodeURIComponent(habitSortMode)}`
+      );
       if (!res.ok) {
         console.warn(`Dashboard telemetry HTTP ${res.status}`);
         return;
@@ -863,9 +874,12 @@
     renderHistoryChart(history, dashboardState.trackChanges);
     renderRetentionAndEvents(activeBreakdowns.durationBuckets, recentEvents);
 
-    // 4.5. Time-of-Day Profile, Connected Time Stats & Top 5 Returning Listeners
+    // 4.5. Time-of-Day Profile, Connected Time Stats, Top 5 Returning & Top 10 Listener Habits
     renderTimeOfDayAndConnectedStats(dashboardState.timeOfDay, kpis);
     renderTopReturningListeners(dashboardState.topReturningListeners, kpis);
+    if (dashboardState.topListenerHabits) {
+      renderTopListenerHabits(dashboardState.topListenerHabits);
+    }
     if (dashboardState.listenerRetention) {
       renderListenerRetention(dashboardState.listenerRetention);
     }
@@ -1994,6 +2008,288 @@
     container.querySelectorAll('[data-inspect-ip]').forEach(btn => {
       btn.addEventListener('click', () => openIpInspector(btn.getAttribute('data-inspect-ip')));
     });
+  }
+
+  function renderHabitSpark24h(hourlyMinutes, isCohort = false) {
+    const arr = Array.isArray(hourlyMinutes) && hourlyMinutes.length === 24 ? hourlyMinutes : new Array(24).fill(0);
+    const maxVal = Math.max(...arr, 0.1);
+    const getDpClass = (h) => {
+      if (h >= 6 && h < 11) return 'dp-morning';
+      if (h >= 11 && h < 17) return 'dp-midday';
+      if (h >= 17 && h < 23) return 'dp-evening';
+      return 'dp-lateNight';
+    };
+
+    return arr.map((mins, h) => {
+      const hh = String(h).padStart(2, '0');
+      const hhNext = String((h + 1) % 24).padStart(2, '0');
+      const val = Number(mins) || 0;
+      const pct = val > 0 ? Math.max(12, Math.round((val / maxVal) * 100)) : 0;
+      const tip = val > 0
+        ? `${hh}:00–${hhNext}:00 • ${formatDurationNoSeconds(Math.round(val * 60))}`
+        : `${hh}:00–${hhNext}:00 • No listening recorded`;
+      const cls = val > 0 ? `habit-spark-bar ${getDpClass(h)}` : 'habit-spark-bar empty';
+      return `<div class="${cls}" style="height:${val > 0 ? pct : 6}%" title="${escapeHtml(tip)}"></div>`;
+    }).join('');
+  }
+
+  function renderHabitDowStrip(dowMinutes, dowSessions = null, isCohort = false) {
+    const labels = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+    const shortLabels = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
+    const arr = Array.isArray(dowMinutes) && dowMinutes.length === 7 ? dowMinutes : new Array(7).fill(0);
+    const maxVal = Math.max(...arr, 0.1);
+    let peakIdx = -1;
+    let peakVal = 0;
+    for (let i = 0; i < 7; i++) {
+      if ((arr[i] || 0) > peakVal) {
+        peakVal = arr[i] || 0;
+        peakIdx = i;
+      }
+    }
+
+    return labels.map((dayName, i) => {
+      const mins = Number(arr[i]) || 0;
+      const pct = mins > 0 ? Math.max(10, Math.round((mins / maxVal) * 100)) : 0;
+      const isWeekend = i >= 5;
+      const isPeak = i === peakIdx && mins > 0;
+      const sessPart = Array.isArray(dowSessions) ? ` • ${dowSessions[i] || 0} visit${(dowSessions[i] || 0) === 1 ? '' : 's'}` : '';
+      const tip = mins > 0
+        ? `${dayName}: ${formatDurationNoSeconds(Math.round(mins * 60))}${sessPart}`
+        : `${dayName}: No listening recorded`;
+      const cellClass = `habit-dow-cell${isCohort ? ' cohort-cell' : ''}${isWeekend ? ' weekend' : ''}${isPeak ? ' peak' : ''}`;
+      return `
+        <div class="${cellClass}" title="${escapeHtml(tip)}">
+          <span>${isCohort ? dayName : shortLabels[i]}</span>
+          <div class="habit-dow-bar-track">
+            <div class="habit-dow-bar-fill" style="width:${pct}%"></div>
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  function renderTopListenerHabits(habitsData) {
+    const listEl = document.getElementById('topListenerHabitsList');
+    if (!listEl) return;
+
+    // Sync controls & badges
+    document.querySelectorAll('#habitScopeTabs .seg-btn').forEach(btn => {
+      btn.classList.toggle('active', btn.getAttribute('data-habit-scope') === habitScopeMode);
+    });
+    const scopeBadge = document.getElementById('habitScopeBadge');
+    if (scopeBadge) {
+      const badgeMeta = {
+        all_time: { text: '🏆 All-Time', cls: 'time-bound-badge alltime' },
+        past_30d: { text: '📅 Past 30d', cls: 'time-bound-badge time-7d' },
+        past_7d: { text: '📅 Past 7d', cls: 'time-bound-badge time-7d' },
+      };
+      const meta = badgeMeta[habitScopeMode] || badgeMeta.all_time;
+      scopeBadge.textContent = meta.text;
+      scopeBadge.className = meta.cls;
+    }
+    const sortSelect = document.getElementById('habitSortSelect');
+    if (sortSelect && sortSelect.value !== habitSortMode) {
+      sortSelect.value = habitSortMode;
+    }
+
+    const cohort = habitsData?.cohort || {};
+    const top10 = (habitsData?.listeners || []).slice(0, 10);
+
+    const countBadge = document.getElementById('habitCohortCountBadge');
+    if (countBadge) {
+      countBadge.textContent = `Top ${top10.length || 10} Only`;
+    }
+
+    const setTxt = (id, txt) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = txt;
+    };
+
+    // Cohort KPI strip
+    const sharePct = Number(cohort.stationSharePct || 0);
+    setTxt('habitCohortShareVal', `${sharePct}%`);
+    setTxt(
+      'habitCohortShareSub',
+      `${formatDurationNoSeconds(cohort.totalDurationSeconds || 0)} of ${formatDurationNoSeconds(cohort.totalStationDurationSeconds || 0)} total`
+    );
+
+    const dp = cohort.dominantDaypart || { emoji: '🕒', label: '--' };
+    setTxt('habitCohortDaypartVal', top10.length > 0 ? `${dp.emoji || ''} ${dp.label}` : '--');
+    setTxt(
+      'habitCohortDaypartSub',
+      top10.length > 0
+        ? `Window ${cohort.preferredWindow || '--:--'} • ${cohort.dominantDaypartPct || 0}% of hours`
+        : 'No window data yet'
+    );
+
+    setTxt('habitCohortRhythmVal', `${cohort.weekdayPct ?? 0}% / ${cohort.weekendPct ?? 0}%`);
+    setTxt(
+      'habitCohortRhythmSub',
+      top10.length > 0 ? `Peak day: ${cohort.topDay || '—'}` : 'Peak day: —'
+    );
+
+    setTxt('habitCohortAvgVal', formatDurationNoSeconds(cohort.avgDurationSeconds || 0));
+    setTxt(
+      'habitCohortAvgSub',
+      `${cohort.avgSessionsPerListener ?? 0} visits avg • ${cohort.activeNowCount ?? 0} live now`
+    );
+
+    // Cohort visual banner
+    setTxt(
+      'habitCohortHeadline',
+      cohort.headlineInsight || 'Not enough human listening history recorded yet to profile Top 10 habits.'
+    );
+
+    const cohortHourlyEl = document.getElementById('habitCohortHourlyBars');
+    if (cohortHourlyEl) {
+      cohortHourlyEl.innerHTML = renderHabitSpark24h(cohort.hourlyMinutes, true);
+    }
+
+    const cohortDpPills = document.getElementById('habitCohortDaypartPills');
+    if (cohortDpPills) {
+      const s = cohort.daypartShares || {};
+      cohortDpPills.innerHTML = `
+        <span class="habit-dp-dot morning">Morning ${s.morning ?? 0}%</span>
+        <span class="habit-dp-dot midday">Midday ${s.midday ?? 0}%</span>
+        <span class="habit-dp-dot evening">Evening ${s.evening ?? 0}%</span>
+        <span class="habit-dp-dot lateNight">Night ${s.lateNight ?? 0}%</span>
+      `;
+    }
+
+    const cohortDowEl = document.getElementById('habitCohortDowBars');
+    if (cohortDowEl) {
+      cohortDowEl.innerHTML = renderHabitDowStrip(cohort.dowMinutes, null, true);
+    }
+
+    const cohortTopDayNote = document.getElementById('habitCohortTopDayNote');
+    if (cohortTopDayNote) {
+      cohortTopDayNote.textContent = top10.length > 0
+        ? `Peak: ${cohort.topDay} • ${cohort.avgActiveDays || 0} active days avg`
+        : 'Top 10 combined';
+    }
+
+    const cohortDevicesEl = document.getElementById('habitCohortDevices');
+    if (cohortDevicesEl) {
+      const devs = cohort.topDevices || [];
+      cohortDevicesEl.innerHTML = devs.length > 0
+        ? devs.map(d => `<span class="habit-device-pill"><strong>${escapeHtml(d.player)}</strong> <span class="mono">${d.sharePct}%</span></span>`).join('')
+        : `<span class="habit-device-pill">No platform breakdown yet</span>`;
+    }
+
+    // Individual Top 10 cards
+    if (top10.length === 0) {
+      listEl.innerHTML = `<div style="text-align:center;padding:20px;color:var(--text-muted);font-size:12.5px">No human listener session history recorded for this window yet (Station Admin &amp; bots excluded).</div>`;
+      return;
+    }
+
+    listEl.innerHTML = top10.map(item => {
+      const rankClass = item.rank <= 3 ? ` rank-${item.rank}` : '';
+      const badgeRankCls = item.rank <= 3 ? ` r${item.rank}` : '';
+      const statusBadge = item.isActive
+        ? `<span class="event-badge join">LIVE NOW</span>`
+        : `<span class="event-badge leave">RECENT</span>`;
+
+      const locLabel =
+        item.city && item.city !== item.countryName && !item.city.startsWith('Unresolved') && item.city !== 'Unknown City' && item.city !== 'Unknown'
+          ? `${escapeHtml(item.city)}, <span style="color:var(--text-secondary)">${escapeHtml(item.countryName || item.countryCode)}</span>`
+          : escapeHtml(item.countryName || item.countryCode || 'Unknown');
+
+      const nameBadge = item.friendlyName
+        ? `<span style="background:hsla(28,95%,56%,0.16);color:var(--accent-amber);border:1px solid hsla(28,95%,56%,0.38);border-radius:4px;padding:1px 6px;font-size:11.5px;font-weight:600">${escapeHtml(item.friendlyName)}</span>`
+        : '';
+
+      const arch = item.archetype || { emoji: '📻', label: 'Regular Listener', tone: 'cyan' };
+      const archetypePill = `<span class="habit-archetype-pill tone-${escapeHtml(arch.tone || 'cyan')}" title="${escapeHtml(item.sessionStyle || '')} • ${escapeHtml(item.cadenceLabel || '')}">${escapeHtml(arch.emoji || '')} ${escapeHtml(arch.label || '')}</span>`;
+
+      const gapSub = item.medianGapHours !== null && item.medianGapHours !== undefined
+        ? (item.medianGapHours >= 24 ? `~${(item.medianGapHours / 24).toFixed(1)}d between visits` : `~${item.medianGapHours}h between visits`)
+        : `${item.activeDays} active day${item.activeDays === 1 ? '' : 's'}`;
+
+      const deviceLoyaltySub = item.deviceCount > 1
+        ? `${item.deviceLoyaltyPct}% primary • ${item.deviceCount} devices`
+        : `100% loyal • ${item.primaryOs || 'Unknown OS'}`;
+
+      return `
+        <article class="habit-card${rankClass}">
+          <div class="habit-card-top">
+            <div class="habit-card-identity">
+              <span class="habit-rank-badge mono${badgeRankCls}">#${item.rank}</span>
+              <button type="button" class="ip-link" data-inspect-ip="${escapeHtml(item.ip)}" title="Inspect full listener dossier &amp; set alias">
+                ${escapeHtml(item.ip)}
+              </button>
+              ${nameBadge}
+              ${renderCountryFlag(item.countryCode, item.countryName, 18)}
+              <span style="font-weight:500;font-size:12.5px">${locLabel}</span>
+              ${statusBadge}
+              ${archetypePill}
+            </div>
+            <div class="habit-card-totals mono">
+              <div style="font-size:13px;font-weight:700;color:var(--accent-amber)">${formatDurationNoSeconds(item.totalDurationSeconds)} <span style="font-size:11px;font-weight:500;color:var(--text-secondary)">(${item.stationSharePct}% TLH)</span></div>
+              <div style="font-size:11px;color:var(--text-muted)">${item.sessionCount} session${item.sessionCount === 1 ? '' : 's'} • ${item.activeDays} active day${item.activeDays === 1 ? '' : 's'} • Last ${formatRelativeTime(item.lastSeen)}</div>
+            </div>
+          </div>
+
+          <div class="habit-summary-text">${escapeHtml(item.habitSummary || '')}</div>
+
+          <div class="habit-metrics-row">
+            <div class="habit-metric-box">
+              <div class="habit-metric-label">Preferred Window</div>
+              <div class="habit-metric-value mono">${escapeHtml(item.preferredWindow || '--:--')}</div>
+              <div class="habit-metric-sub">${escapeHtml(item.primaryDaypartEmoji || '')} ${escapeHtml(item.primaryDaypart || '')} (${item.primaryDaypartPct ?? 0}%)</div>
+            </div>
+            <div class="habit-metric-box">
+              <div class="habit-metric-label">Weekly Rhythm</div>
+              <div class="habit-metric-value">${escapeHtml(item.scheduleRhythm || 'All-Week')}</div>
+              <div class="habit-metric-sub">${item.weekdayPct ?? 0}% Wkday • Peak ${escapeHtml(item.favoriteDayShort || '—')} • ${escapeHtml(item.cadenceLabel || '')}</div>
+            </div>
+            <div class="habit-metric-box">
+              <div class="habit-metric-label">Session Depth</div>
+              <div class="habit-metric-value mono">Avg ${formatDurationNoSeconds(item.avgDurationSeconds)}</div>
+              <div class="habit-metric-sub">Max ${formatDurationNoSeconds(item.longestSessionSeconds)} • ${escapeHtml(gapSub)}</div>
+            </div>
+            <div class="habit-metric-box">
+              <div class="habit-metric-label">Device Loyalty</div>
+              <div class="habit-metric-value" title="${escapeHtml(item.primaryPlayer || '')}">${escapeHtml(item.primaryPlayer || 'Audio Client')}</div>
+              <div class="habit-metric-sub">${escapeHtml(deviceLoyaltySub)}</div>
+            </div>
+          </div>
+
+          <div class="habit-card-visuals">
+            <div class="habit-card-viz-block">
+              <div class="habit-mini-label">
+                <span>24h Listening Pattern</span>
+                <span class="mono">Peak ${escapeHtml(item.peakHourLabel || '--:--')}</span>
+              </div>
+              <div class="habit-spark-24h">${renderHabitSpark24h(item.hourlyMinutes, false)}</div>
+            </div>
+            <div class="habit-card-viz-block">
+              <div class="habit-mini-label">
+                <span>Mon–Sun Activity</span>
+                <span>Peak ${escapeHtml(item.favoriteDayShort || '—')}</span>
+              </div>
+              <div class="habit-dow-strip">${renderHabitDowStrip(item.dowMinutes, item.dowSessions, false)}</div>
+            </div>
+          </div>
+        </article>
+      `;
+    }).join('');
+  }
+
+  async function fetchTopListenerHabits() {
+    try {
+      const range = getHabitRangeMinutes(habitScopeMode);
+      const res = await fetch(`/api/listeners/habits?range=${range}&sortBy=${encodeURIComponent(habitSortMode)}`);
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data.ok && data.habits) {
+        if (dashboardState) {
+          dashboardState.topListenerHabits = data.habits;
+        }
+        renderTopListenerHabits(data.habits);
+      }
+    } catch (err) {
+      console.error('Error fetching Top 10 listener habits:', err);
+    }
   }
 
   // Render Detractor Songs (Tune-Outs & Drop-Off Analytics)
@@ -4529,6 +4825,32 @@
       }
     });
 
+    document.querySelectorAll('#habitScopeTabs .seg-btn').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const scope = btn.getAttribute('data-habit-scope') || 'all_time';
+        habitScopeMode = scope;
+        localStorage.setItem('ozonecast_habit_scope', habitScopeMode);
+        document.querySelectorAll('#habitScopeTabs .seg-btn').forEach(b => {
+          b.classList.toggle('active', b === btn);
+        });
+        await fetchTopListenerHabits();
+      });
+    });
+
+    document.getElementById('habitSortSelect')?.addEventListener('change', async e => {
+      habitSortMode = e.target.value === 'sessions' ? 'sessions' : 'total_time';
+      localStorage.setItem('ozonecast_habit_sort', habitSortMode);
+      await fetchTopListenerHabits();
+    });
+
+    document.getElementById('topListenerHabitsList')?.addEventListener('click', e => {
+      const btn = e.target.closest('[data-inspect-ip]');
+      if (btn) {
+        const ip = btn.getAttribute('data-inspect-ip');
+        if (ip) openIpInspector(ip);
+      }
+    });
+
     window.addEventListener('resize', () => {
       if (dashboardState) {
         renderHistoryChart(dashboardState.history, dashboardState.trackChanges);
@@ -4544,7 +4866,7 @@
     },
     listeners: {
       title: 'Listeners',
-      subtitle: 'Connected Icecast clients, loyalty badges, and Top 5 returning listeners',
+      subtitle: 'Connected Icecast clients, retention monitor, Top 5 returning & Top 10 habit summary',
     },
     origin: {
       title: 'Origin',

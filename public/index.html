@@ -181,7 +181,7 @@
         <span class="side-nav-label">Overview</span>
       </button>
 
-      <button type="button" class="side-nav-item" data-nav="listeners" title="Listeners — Connected Clients & Top 5 Returning Listeners">
+      <button type="button" class="side-nav-item" data-nav="listeners" title="Listeners — Connected Clients, Top 5 Returning &amp; Top 10 Habit Summary">
         <svg class="side-nav-icon" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
           <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
           <circle cx="9" cy="7" r="4"></circle>
@@ -656,6 +656,86 @@
           <div id="topReturningList" style="display:flex;flex-direction:column;gap:10px"></div>
         </div>
       </div>
+
+      <!-- Top 10 Listener Habit Summary (Top 10 Only) -->
+      <section class="panel" id="topListenerHabitsPanel" aria-label="Top 10 listener habit summary">
+        <div class="panel-header">
+          <div class="panel-title-group">
+            <h2>
+              <span>Top 10 Listener Habit Summary</span>
+              <span id="habitScopeBadge" class="time-bound-badge alltime" title="Behavioral habits computed across SQLite session history">🏆 All-Time</span>
+              <span id="habitCohortCountBadge" class="mount-tag">Top 10 Only</span>
+            </h2>
+            <div class="panel-subtitle">
+              Listening routines, preferred 3-hour windows, weekday/weekend rhythm, session depth &amp; device loyalty for your <strong>top 10 human listeners</strong> (Station Admin &amp; bots excluded)
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <div class="segmented-tabs" id="habitScopeTabs" role="tablist" aria-label="Top 10 habit analysis window">
+              <button type="button" class="seg-btn active" data-habit-scope="all_time">All-Time</button>
+              <button type="button" class="seg-btn" data-habit-scope="past_30d">Past 30d</button>
+              <button type="button" class="seg-btn" data-habit-scope="past_7d">Past 7d</button>
+            </div>
+            <select id="habitSortSelect" class="select-control" title="Choose how to select the Top 10 listeners" aria-label="Top 10 ranking criteria">
+              <option value="total_time" selected>Top 10: Total Time</option>
+              <option value="sessions">Top 10: Sessions</option>
+            </select>
+          </div>
+        </div>
+        <div class="panel-body" style="display:flex;flex-direction:column;gap:14px">
+          <!-- Cohort KPI Summary Strip -->
+          <div id="habitCohortKpiGrid" class="kpi-grid habit-kpi-grid">
+            <div class="kpi-card">
+              <div class="kpi-label">🏆 TOP 10 SHARE OF TLH</div>
+              <div class="kpi-val mono" id="habitCohortShareVal" style="color:var(--accent-amber)">0%</div>
+              <div class="kpi-sub" id="habitCohortShareSub">0h of station total</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">🕒 DOMINANT DAYPART</div>
+              <div class="kpi-val" id="habitCohortDaypartVal" style="color:var(--accent-cyan);font-size:17px">--</div>
+              <div class="kpi-sub" id="habitCohortDaypartSub">Peak window --:--</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">📅 WEEKDAY / WEEKEND</div>
+              <div class="kpi-val mono" id="habitCohortRhythmVal" style="color:var(--accent-emerald)">0% / 0%</div>
+              <div class="kpi-sub" id="habitCohortRhythmSub">Peak day: —</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">⏱️ AVG SESSION &amp; CADENCE</div>
+              <div class="kpi-val mono" id="habitCohortAvgVal" style="color:hsl(268,88%,68%)">0m</div>
+              <div class="kpi-sub" id="habitCohortAvgSub">0 visits avg • 0 live now</div>
+            </div>
+          </div>
+
+          <!-- Cohort Executive Insight & Combined Rhythm Banner -->
+          <div class="habit-cohort-banner" id="habitCohortSummaryCard">
+            <div class="habit-cohort-headline" id="habitCohortHeadline">Analyzing listening habits for your Top 10 listeners...</div>
+            <div class="habit-cohort-visuals">
+              <div class="habit-cohort-viz-col">
+                <div class="habit-viz-header">
+                  <span>Top 10 Combined 24h Rhythm</span>
+                  <span class="habit-daypart-legend" id="habitCohortDaypartPills"></span>
+                </div>
+                <div class="habit-spark-24h cohort-bars" id="habitCohortHourlyBars" aria-label="Combined 24-hour listening distribution for Top 10"></div>
+                <div class="habit-spark-axis mono">
+                  <span>00h</span><span>06h</span><span>12h</span><span>18h</span><span>23h</span>
+                </div>
+              </div>
+              <div class="habit-cohort-viz-col">
+                <div class="habit-viz-header">
+                  <span>Weekly Rhythm (Mon–Sun)</span>
+                  <span style="font-size:11px;color:var(--text-muted)" id="habitCohortTopDayNote">Top 10 combined</span>
+                </div>
+                <div class="habit-dow-strip cohort-dow" id="habitCohortDowBars" aria-label="Combined day-of-week distribution for Top 10"></div>
+                <div class="habit-cohort-devices" id="habitCohortDevices"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Top 10 Individual Listener Habit Cards -->
+          <div id="topListenerHabitsList" class="habit-cards-list"></div>
+        </div>
+      </section>
       </div>
 
       <!-- VIEW 3: Origin -->
