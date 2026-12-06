@@ -4000,3 +4000,472 @@ button, input, select, textarea {
   background: var(--accent-crimson-soft);
 }
 
+/* ==============================================================================
+   Overview — Program Director Rotation & Growth Command Center
+   ============================================================================== */
+.ov-command-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+
+.ov-command-bar-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ov-command-note {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.ov-decision-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.ov-kpi-card {
+  cursor: pointer;
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+
+.ov-kpi-card:hover {
+  border-color: var(--border-strong);
+  transform: translateY(-1px);
+}
+
+/* Actionable Rotation Brief */
+.ov-brief-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 10px;
+}
+
+.ov-brief-card {
+  background: var(--bg-surface-elevated);
+  border: 1px solid var(--border-subtle);
+  border-left: 3px solid var(--accent-amber);
+  border-radius: var(--radius-sm);
+  padding: 11px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ov-brief-card.sev-cut { border-left-color: var(--accent-crimson); }
+.ov-brief-card.sev-promote { border-left-color: var(--accent-emerald); }
+.ov-brief-card.sev-burnout { border-left-color: var(--accent-amber); }
+.ov-brief-card.sev-clock { border-left-color: var(--accent-cyan); }
+.ov-brief-card.sev-hook { border-left-color: hsl(268, 86%, 66%); }
+
+.ov-brief-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ov-brief-badge {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.ov-brief-card.sev-cut .ov-brief-badge {
+  background: var(--accent-crimson-soft);
+  color: var(--accent-crimson);
+  border-color: hsla(355, 84%, 60%, 0.3);
+}
+
+.ov-brief-card.sev-promote .ov-brief-badge {
+  background: var(--accent-emerald-soft);
+  color: var(--accent-emerald);
+  border-color: hsla(152, 76%, 46%, 0.3);
+}
+
+.ov-brief-card.sev-burnout .ov-brief-badge {
+  background: var(--accent-amber-soft);
+  color: var(--accent-amber);
+  border-color: hsla(28, 95%, 56%, 0.3);
+}
+
+.ov-brief-card.sev-clock .ov-brief-badge {
+  background: var(--accent-cyan-soft);
+  color: var(--accent-cyan);
+  border-color: hsla(196, 88%, 54%, 0.3);
+}
+
+.ov-brief-card.sev-hook .ov-brief-badge {
+  background: hsla(268, 86%, 66%, 0.14);
+  color: hsl(268, 88%, 74%);
+  border-color: hsla(268, 86%, 66%, 0.32);
+}
+
+.ov-brief-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-primary);
+  line-height: 1.35;
+}
+
+.ov-brief-detail {
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+.ov-brief-cta {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent-amber);
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ov-brief-cta:hover {
+  text-decoration: underline;
+}
+
+/* 2-Column Rotation Scorecard */
+.ov-scorecard-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.ov-scorecard-col {
+  background: var(--bg-surface-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.ov-scorecard-col.promote {
+  border-top: 2px solid var(--accent-emerald);
+}
+
+.ov-scorecard-col.cut {
+  border-top: 2px solid var(--accent-crimson);
+}
+
+.ov-scorecard-col-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ov-scorecard-title {
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.ov-scorecard-title.promote { color: var(--accent-emerald); }
+.ov-scorecard-title.cut { color: var(--accent-crimson); }
+
+.ov-scorecard-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.ov-scorecard-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.ov-score-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  min-width: 0;
+}
+
+.ov-score-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.ov-score-rank {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-muted);
+  width: 20px;
+  flex-shrink: 0;
+  padding-top: 1px;
+}
+
+.ov-score-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.ov-score-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ov-score-sub {
+  font-size: 11px;
+  color: var(--text-secondary);
+  margin-top: 2px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ov-score-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.ov-delta-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.ov-delta-pill.pos {
+  background: var(--accent-emerald-soft);
+  color: var(--accent-emerald);
+  border: 1px solid hsla(152, 76%, 46%, 0.3);
+}
+
+.ov-delta-pill.flat {
+  background: var(--accent-cyan-soft);
+  color: var(--accent-cyan);
+  border: 1px solid hsla(196, 88%, 54%, 0.28);
+}
+
+.ov-delta-pill.neg {
+  background: var(--accent-crimson-soft);
+  color: var(--accent-crimson);
+  border: 1px solid hsla(355, 84%, 60%, 0.32);
+}
+
+.ov-burnout-pill {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--accent-amber-soft);
+  color: var(--accent-amber);
+  border: 1px solid hsla(28, 95%, 56%, 0.32);
+}
+
+/* Daypart Clock Health Grid */
+.ov-daypart-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.ov-daypart-card {
+  background: var(--bg-surface-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-width: 0;
+}
+
+.ov-daypart-card.health-strong { border-top: 2px solid var(--accent-emerald); }
+.ov-daypart-card.health-watch { border-top: 2px solid var(--accent-amber); }
+.ov-daypart-card.health-leak { border-top: 2px solid var(--accent-crimson); }
+
+.ov-dp-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.ov-dp-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.ov-dp-hours {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.ov-dp-status {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 999px;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.ov-dp-status.strong { background: var(--accent-emerald-soft); color: var(--accent-emerald); }
+.ov-dp-status.watch { background: var(--accent-amber-soft); color: var(--accent-amber); }
+.ov-dp-status.leak { background: var(--accent-crimson-soft); color: var(--accent-crimson); }
+.ov-dp-status.quiet { background: var(--bg-surface); color: var(--text-muted); border: 1px solid var(--border-subtle); }
+
+.ov-dp-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 6px 7px;
+}
+
+.ov-dp-stat-label {
+  font-size: 9.5px;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.ov-dp-stat-val {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.ov-dp-tracks {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+}
+
+.ov-dp-track-line {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  color: var(--text-secondary);
+}
+
+.ov-dp-track-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+/* Recent Spins Impact Ledger */
+.ov-spins-feed {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  max-height: 295px;
+  overflow-y: auto;
+}
+
+.ov-spin-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-elevated);
+  border: 1px solid var(--border-subtle);
+}
+
+.ov-spin-row.live {
+  border-color: hsla(152, 76%, 46%, 0.4);
+  background: hsla(152, 76%, 46%, 0.06);
+}
+
+.ov-spin-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.ov-spin-track {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ov-spin-sub {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  margin-top: 1px;
+}
+
+.ov-spin-metrics {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+[data-theme="light"] .ov-brief-card.sev-hook .ov-brief-badge {
+  color: hsl(268, 68%, 44%);
+}
+
+@media (max-width: 1120px) {
+  .ov-decision-kpi-grid,
+  .ov-daypart-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 820px) {
+  .ov-scorecard-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 520px) {
+  .ov-decision-kpi-grid,
+  .ov-daypart-grid {
+    grid-template-columns: 1fr;
+  }
+}

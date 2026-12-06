@@ -239,232 +239,219 @@
     <main class="workspace">
       <div class="view-header">
         <h2 id="activeViewTitle" class="view-title">Overview</h2>
-        <span id="activeViewSubtitle" class="view-subtitle">Real-time KPIs, historical listener trends, and live connection activity</span>
+        <span id="activeViewSubtitle" class="view-subtitle">Program Director rotation scorecard, actionable clock recommendations &amp; spin impact</span>
       </div>
 
-      <!-- VIEW 1: Overview -->
+      <!-- VIEW 1: Overview — Program Director Rotation & Growth Command Center -->
       <div class="nav-view active" data-view="overview">
-        <!-- 4-Card KPI Strip -->
-        <section class="kpi-grid" aria-label="Key station metrics">
-      <article class="kpi-card">
-        <div class="kpi-header">
-          <div style="display:flex;align-items:center;gap:6px">
-            <span id="kpiCard1Title">CONCURRENT LISTENERS</span>
-            <span id="kpiCard1ScopeBadge" class="time-bound-badge live" title="Real-time live connections currently streaming">Live Now</span>
-          </div>
-          <div style="display:flex;align-items:center;gap:6px">
-            <span id="kpiBotsFilterBadge" class="kpi-subtag warning hidden" title="Flagged bots and stream rippers excluded from statistics">🤖 Filtered</span>
-            <span id="capacityPctBadge" class="kpi-subtag emerald">0% cap</span>
-          </div>
-        </div>
-        <div class="kpi-value-row">
-          <div id="kpiCurrentListeners" class="kpi-number">0</div>
-          <div id="kpiUniqueIpsTag" class="kpi-subtag">0 unique IPs</div>
-        </div>
-        <div>
-          <div class="capacity-meter">
-            <div id="capacityMeterFill" class="capacity-fill" style="width: 0%"></div>
-          </div>
-          <div class="kpi-footer" style="margin-top:6px">
-            <span id="kpiCard1FooterLeft">Mount: <strong id="kpiMountName" class="mono">/listen</strong></span>
-            <span id="kpiCard1FooterRight">Max: <strong id="kpiMaxCapacity" class="mono">500</strong></span>
-          </div>
-        </div>
-      </article>
-
-      <article class="kpi-card">
-        <div class="kpi-header">
-          <div style="display:flex;align-items:center;gap:6px">
-            <span>PEAK LISTENERS</span>
-            <span id="kpiPeakScopeBadge" class="time-bound-badge time-24h" title="Peak listener concurrency">24h Peak</span>
-          </div>
-          <span id="kpiAllTimePeakBadge" class="time-bound-badge alltime" title="Highest listener concurrency ever recorded in SQLite history">All-Time: 0</span>
-        </div>
-        <div class="kpi-value-row">
-          <div id="kpiPeak24h" class="kpi-number">0</div>
-          <div id="kpiPeakDeltaTag" class="kpi-subtag">Peak Headroom</div>
-        </div>
-        <div class="kpi-footer">
-          <span>Recorded at <strong id="kpiPeakTime" class="mono">--:--</strong></span>
-          <span id="kpiPeakFooterRight">SQLite Tracked</span>
-        </div>
-      </article>
-
-      <article class="kpi-card">
-        <div class="kpi-header">
-          <div style="display:flex;align-items:center;gap:6px">
-            <span>AVG TUNE-IN DURATION</span>
-            <span class="time-bound-badge live" id="kpiAvgDurationScopeBadge" title="Average duration of listeners in current period scope">Live Active</span>
-          </div>
-          <span id="kpiLongestTag" class="kpi-subtag cyan">Max: 0m</span>
-        </div>
-        <div class="kpi-value-row">
-          <div id="kpiAvgDuration" class="kpi-number">0m 00s</div>
-          <div id="kpiTlhBadge" class="kpi-subtag emerald">0.0 TLH</div>
-        </div>
-        <div class="kpi-footer">
-          <span id="kpiCard3FooterLeft">Active TLH (Live): <strong id="kpiActiveTlh" class="mono">0.00 hrs</strong></span>
-          <span id="kpiCard3FooterRight">24h Total TLH: <strong id="kpi24hTlh" class="mono">0.00 hrs</strong></span>
-        </div>
-      </article>
-
-      <article class="kpi-card">
-        <div class="kpi-header">
-          <div style="display:flex;align-items:center;gap:6px">
-            <span>GEOGRAPHIC REACH &amp; SESSIONS</span>
-            <span class="time-bound-badge live" id="kpiGeoScopeBadge" title="Unique countries in current period scope">Live Now</span>
-          </div>
-          <span id="kpiDupConnectionsTag" class="kpi-subtag">0 multi-stream IPs</span>
-        </div>
-        <div class="kpi-value-row">
-          <div id="kpiCountriesCount" class="kpi-number">0</div>
-          <div id="kpiTopCountryBadge" class="kpi-subtag amber">Top: --</div>
-        </div>
-        <div class="kpi-footer">
-          <span id="kpiCard4FooterLeft">24h Unique IPs: <strong id="kpi24hUniqueIps" class="mono">0</strong></span>
-          <span id="kpiCard4FooterRight">24h Sessions: <strong id="kpi24hSessions" class="mono">0</strong></span>
-        </div>
-      </article>
-
-      <!-- Statcast-style 2-Column Overview Summary Cards -->
-      <article class="kpi-card kpi-card-statcast" data-nav-jump="schedule" title="Click to open Time Slots schedule">
-        <div class="kpi-statcast-title">Slot</div>
-        <div class="kpi-statcast-icon">
-          <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="12" r="9"></circle>
-            <polyline points="12 7 12 12 15.5 14"></polyline>
-          </svg>
-        </div>
-        <div id="ovSlotValue" class="kpi-statcast-val">--:-- - --:--</div>
-        <div class="kpi-statcast-sub">Peak listening slot</div>
-        <div id="ovSlotSub" class="kpi-statcast-delta">7-day rolling profile</div>
-      </article>
-
-      <article class="kpi-card kpi-card-statcast" data-nav-jump="origin" title="Click to open Origin map &amp; country breakdown">
-        <div class="kpi-statcast-title">Origin</div>
-        <div class="kpi-statcast-icon">
-          <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path>
-            <circle cx="12" cy="10" r="3"></circle>
-          </svg>
-        </div>
-        <div id="ovOriginValue" class="kpi-statcast-val">--</div>
-        <div id="ovOriginCountry" class="kpi-statcast-sub">Top listener origin</div>
-        <div id="ovOriginSub" class="kpi-statcast-delta">0% share</div>
-      </article>
-
-      <article class="kpi-card kpi-card-statcast" data-nav-jump="players" title="Click to open Players &amp; Devices breakdown">
-        <div class="kpi-statcast-title">Mobile</div>
-        <div class="kpi-statcast-icon">
-          <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="6" y="2" width="12" height="20" rx="2" ry="2"></rect>
-            <line x1="12" y1="18" x2="12.01" y2="18"></line>
-          </svg>
-        </div>
-        <div id="ovMobilePct" class="kpi-statcast-val">0%</div>
-        <div class="kpi-statcast-sub">Mobile devices</div>
-        <div id="ovMobileSub" class="kpi-statcast-delta">0 listeners</div>
-      </article>
-
-      <article class="kpi-card kpi-card-statcast" data-nav-jump="players" title="Click to open Players &amp; Devices breakdown">
-        <div class="kpi-statcast-title">Desktop</div>
-        <div class="kpi-statcast-icon">
-          <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
-            <line x1="8" y1="21" x2="16" y2="21"></line>
-            <line x1="12" y1="17" x2="12" y2="21"></line>
-          </svg>
-        </div>
-        <div id="ovDesktopPct" class="kpi-statcast-val">0%</div>
-        <div class="kpi-statcast-sub">Desktop &amp; web</div>
-        <div id="ovDesktopSub" class="kpi-statcast-delta">0 listeners</div>
-      </article>
-
-      <article class="kpi-card kpi-card-statcast" data-nav-jump="detractors" title="Click to open Top &amp; Flop tune-out analytics">
-        <div class="kpi-statcast-title">Bounce</div>
-        <div class="kpi-statcast-icon">
-          <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-            <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
-          </svg>
-        </div>
-        <div id="ovBouncePct" class="kpi-statcast-val">0%</div>
-        <div class="kpi-statcast-sub">Short tune-ins (&lt; 60s)</div>
-        <div id="ovBounceSub" class="kpi-statcast-delta">Drop-out rate</div>
-      </article>
-
-      <article class="kpi-card kpi-card-statcast" data-nav-jump="bots" title="Click to open Bots &amp; Probes panel">
-        <div class="kpi-statcast-title">Bot sessions</div>
-        <div class="kpi-statcast-icon">
-          <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="4" y="8" width="16" height="12" rx="2"></rect>
-            <path d="M12 2v6"></path>
-            <circle cx="9" cy="14" r="1.5" fill="currentColor"></circle>
-            <circle cx="15" cy="14" r="1.5" fill="currentColor"></circle>
-          </svg>
-        </div>
-        <div id="ovBotPct" class="kpi-statcast-val">0%</div>
-        <div class="kpi-statcast-sub">Percentage</div>
-        <div id="ovBotSub" class="kpi-statcast-delta">0 active bots</div>
-      </article>
-    </section>
-
-    <!-- Row 2: Historical Listener Trends (SQLite) + Session Duration Histogram / Live Event Feed -->
-    <section class="row-split">
-      <div class="panel">
-        <div class="panel-header">
-          <div class="panel-title-group">
-            <h2>
-              <span>Historical Listener Trend &amp; Peak Curve</span>
-              <span id="historyTimeScopeBadge" class="time-bound-badge time-24h">⏱️ 1h Window</span>
-              <span id="historyTrackCountBadge" class="mount-tag" style="background:hsla(280,75%,55%,0.15);color:hsl(280,95%,85%);border-color:hsla(280,80%,65%,0.35);font-size:11px">🎵 0 track changes</span>
-            </h2>
-            <div class="panel-subtitle">Time-series concurrency stored in local SQLite database with song changes</div>
+        <!-- Command Center Scope Bar -->
+        <div class="ov-command-bar">
+          <div class="ov-command-bar-left">
+            <span id="ovRotationScopeBadge" class="time-bound-badge time-24h">⏱️ Past 24h Rotation Window</span>
+            <span class="ov-command-note">Human listeners only • Station Admin ("Me"), bots &amp; stream placeholders excluded</span>
           </div>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-            <label class="topbar-check-label checked" id="historyShowTracksWrap" style="padding:4px 9px;font-size:11.5px" title="Show or hide vertical track change markers on the curve">
-              <input type="checkbox" id="historyShowTracksCheckbox" checked />
-              <span class="topbar-check-indicator" style="width:13px;height:13px"></span>
-              <span class="topbar-check-text">Track Markers</span>
-            </label>
-            <div class="segmented-tabs" id="historyRangeTabs">
-              <button class="seg-btn" data-range="15">15m</button>
-              <button class="seg-btn active" data-range="60">1h</button>
-              <button class="seg-btn" data-range="360">6h</button>
-              <button class="seg-btn" data-range="1440">24h</button>
-              <button class="seg-btn" data-range="10080">7d</button>
+            <div class="segmented-tabs" id="overviewRotationScopeTabs" role="tablist" aria-label="Rotation intelligence window">
+              <button type="button" class="seg-btn active" data-ov-range="1440">Past 24h</button>
+              <button type="button" class="seg-btn" data-ov-range="10080">Past 7d</button>
             </div>
           </div>
         </div>
-        <div class="panel-body">
-          <div class="chart-container">
-            <canvas id="historyChartCanvas"></canvas>
-            <div id="historyTooltip" class="chart-tooltip hidden"></div>
-          </div>
-        </div>
-      </div>
 
-      <div class="panel">
-        <div class="panel-header">
-          <div class="panel-title-group">
-            <h2>
-              <span id="rightMidPanelTitle">Listener Retention &amp; Tune-In Duration</span>
-              <span id="retentionTimeScopeBadge" class="time-bound-badge live">Live Cohort</span>
-            </h2>
-            <div class="panel-subtitle" id="rightMidPanelSub">Distribution of active listener loyalty cohorts</div>
-          </div>
-          <div class="segmented-tabs">
-            <button class="seg-btn active" id="tabRetentionBtn">Retention</button>
-            <button class="seg-btn" id="tabEventFeedBtn">Join / Leave Log</button>
-          </div>
-        </div>
-        <div class="panel-body">
-          <div id="retentionBucketList" class="dist-list"></div>
-          <div id="eventFeedContainer" class="event-feed" style="display:none"></div>
-        </div>
-      </div>
-    </section>
+        <!-- 4 Decision KPI Cards -->
+        <section id="overviewDecisionKpiGrid" class="kpi-grid ov-decision-kpi-grid" aria-label="Rotation and growth decision metrics">
+          <article class="kpi-card ov-kpi-card" data-nav-jump="listeners" title="Click to inspect New Listener Retention &amp; Conversion">
+            <div class="kpi-header">
+              <span>🎯 FIRST-IMPRESSION HOOK</span>
+              <span id="ovHookBadge" class="kpi-subtag emerald">≥ 5m stay</span>
+            </div>
+            <div class="kpi-value-row">
+              <div id="ovHookRateVal" class="kpi-number mono">0%</div>
+              <div id="ovHookDeltaTag" class="kpi-subtag">0 sessions</div>
+            </div>
+            <div>
+              <div class="capacity-meter">
+                <div id="ovHookRateBar" class="capacity-fill" style="width: 0%"></div>
+              </div>
+              <div class="kpi-footer" style="margin-top:6px">
+                <span id="ovHookFooterLeft">Hooked: <strong class="mono">0</strong></span>
+                <span id="ovHookFooterRight">Bounced &lt;5m: <strong class="mono">0</strong></span>
+              </div>
+            </div>
+          </article>
 
+          <article class="kpi-card ov-kpi-card" data-nav-jump="listeners" title="Click to inspect Top 10 Listener Habits &amp; Returning Listeners">
+            <div class="kpi-header">
+              <span>🧲 AUDIENCE STICKINESS</span>
+              <span id="ovReturnRateBadge" class="kpi-subtag cyan">0% returning</span>
+            </div>
+            <div class="kpi-value-row">
+              <div id="ovStickinessVal" class="kpi-number mono">0m</div>
+              <div class="kpi-subtag">Median stay</div>
+            </div>
+            <div class="kpi-footer">
+              <span id="ovStickinessFooterLeft">Avg stay: <strong class="mono">0m</strong></span>
+              <span id="ovStickinessFooterRight">Humans: <strong class="mono">0</strong></span>
+            </div>
+          </article>
 
+          <article class="kpi-card ov-kpi-card" data-nav-jump="detractors" title="Click to open full Top &amp; Flop rotation analytics">
+            <div class="kpi-header">
+              <span>🎛️ ROTATION HEALTH</span>
+              <span id="ovRotationSpinsBadge" class="kpi-subtag amber">0 spins</span>
+            </div>
+            <div class="kpi-value-row">
+              <div id="ovRotationHealthVal" class="kpi-number mono">0%</div>
+              <div id="ovRotationDeltaTag" class="kpi-subtag">Held / Gained</div>
+            </div>
+            <div class="kpi-footer">
+              <span id="ovRotationFooterLeft">Built: <strong class="mono">0</strong> • Held: <strong class="mono">0</strong></span>
+              <span id="ovRotationFooterRight">Tune-outs: <strong class="mono">0</strong></span>
+            </div>
+          </article>
+
+          <article class="kpi-card ov-kpi-card" data-nav-jump="schedule" title="Click to inspect Time Slots &amp; hourly audience clocks">
+            <div class="kpi-header">
+              <span>🚀 BIGGEST GROWTH LEVER</span>
+              <span id="ovLeverBadge" class="kpi-subtag warning">Clock Focus</span>
+            </div>
+            <div class="kpi-value-row">
+              <div id="ovGrowthLeverVal" class="kpi-number" style="font-size:20px">--</div>
+            </div>
+            <div class="kpi-footer">
+              <span id="ovGrowthLeverSub" style="white-space:normal;line-height:1.35">Collecting daypart baseline...</span>
+            </div>
+          </article>
+        </section>
+
+        <!-- Actionable Rotation Brief ("What to Change Next") -->
+        <section class="panel" id="rotationBriefPanel" aria-label="Actionable rotation recommendations">
+          <div class="panel-header">
+            <div class="panel-title-group">
+              <h2>
+                <span>Actionable Rotation Brief</span>
+                <span class="time-bound-badge alltime">What to Change Next</span>
+              </h2>
+              <div class="panel-subtitle">Prioritized music rotation &amp; clock decisions derived directly from live spin retention, drop-offs, and repeat separation</div>
+            </div>
+          </div>
+          <div class="panel-body">
+            <div id="rotationBriefList" class="ov-brief-list"></div>
+          </div>
+        </section>
+
+        <!-- 2-Column Rotation Scorecard: Promote vs. Cut / Demote -->
+        <section class="panel" id="rotationScorecardPanel" aria-label="Rotation scorecard promote vs cut">
+          <div class="panel-header">
+            <div class="panel-title-group">
+              <h2>
+                <span>Rotation Scorecard — Promote vs. Cut / Demote</span>
+                <span id="scorecardScopeBadge" class="time-bound-badge time-24h">Past 24h</span>
+              </h2>
+              <div class="panel-subtitle">Tracks &amp; artists ranked by real start-to-end listener gain, hold rate %, repeat separation, and unique human drop-offs</div>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <div class="segmented-tabs" id="scorecardModeTabs" role="tablist" aria-label="Scorecard grouping">
+                <button type="button" class="seg-btn active" data-scorecard-mode="songs">Songs</button>
+                <button type="button" class="seg-btn" data-scorecard-mode="artists">Artists</button>
+              </div>
+              <button type="button" class="btn" data-nav-jump="detractors" style="padding:5px 10px;font-size:11.5px">Full Top &amp; Flop →</button>
+            </div>
+          </div>
+          <div class="panel-body">
+            <div class="ov-scorecard-grid">
+              <div class="ov-scorecard-col promote">
+                <div class="ov-scorecard-col-head">
+                  <span class="ov-scorecard-title promote">🟢 Promote to Power Rotation</span>
+                  <span class="ov-scorecard-hint">Crowd Builders &amp; Keepers</span>
+                </div>
+                <div id="promoteScorecardList" class="ov-scorecard-list"></div>
+              </div>
+              <div class="ov-scorecard-col cut">
+                <div class="ov-scorecard-col-head">
+                  <span class="ov-scorecard-title cut">🔴 Cut / Demote from Prime</span>
+                  <span class="ov-scorecard-hint">Highest Tune-Out Killers</span>
+                </div>
+                <div id="cutScorecardList" class="ov-scorecard-list"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Daypart Clock Health Grid (Morning / Midday / Evening / Late Night) -->
+        <section class="panel" id="daypartClockPanel" aria-label="Daypart clock rotation health">
+          <div class="panel-header">
+            <div class="panel-title-group">
+              <h2>
+                <span>Daypart Clock Health</span>
+                <span class="time-bound-badge time-7d">4 Broadcast Clocks</span>
+              </h2>
+              <div class="panel-subtitle">Compare bounce rate, average stay, and the best vs. worst-performing track inside each broadcast time slot</div>
+            </div>
+            <button type="button" class="btn" data-nav-jump="schedule" style="padding:5px 10px;font-size:11.5px">Hourly Time Slots →</button>
+          </div>
+          <div class="panel-body">
+            <div id="daypartClockGrid" class="ov-daypart-grid"></div>
+          </div>
+        </section>
+
+        <!-- Listener Trend Curve + Recent Spins Impact Ledger -->
+        <section class="row-split">
+          <div class="panel">
+            <div class="panel-header">
+              <div class="panel-title-group">
+                <h2>
+                  <span>Listener Trend &amp; Track Spin Markers</span>
+                  <span id="historyTimeScopeBadge" class="time-bound-badge time-24h">⏱️ 1h Window</span>
+                  <span id="historyTrackCountBadge" class="mount-tag" style="background:hsla(280,75%,55%,0.15);color:hsl(280,95%,85%);border-color:hsla(280,80%,65%,0.35);font-size:11px">🎵 0 track changes</span>
+                </h2>
+                <div class="panel-subtitle">Real-time listener curve overlaid with song transitions and net gain/loss per spin</div>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <label class="topbar-check-label checked" id="historyShowTracksWrap" style="padding:4px 9px;font-size:11.5px" title="Show or hide vertical track change markers on the curve">
+                  <input type="checkbox" id="historyShowTracksCheckbox" checked />
+                  <span class="topbar-check-indicator" style="width:13px;height:13px"></span>
+                  <span class="topbar-check-text">Track Markers</span>
+                </label>
+                <div class="segmented-tabs" id="historyRangeTabs">
+                  <button class="seg-btn" data-range="15">15m</button>
+                  <button class="seg-btn active" data-range="60">1h</button>
+                  <button class="seg-btn" data-range="360">6h</button>
+                  <button class="seg-btn" data-range="1440">24h</button>
+                  <button class="seg-btn" data-range="10080">7d</button>
+                </div>
+              </div>
+            </div>
+            <div class="panel-body">
+              <div class="chart-container">
+                <canvas id="historyChartCanvas"></canvas>
+                <div id="historyTooltip" class="chart-tooltip hidden"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <div class="panel-title-group">
+                <h2>
+                  <span id="rightMidPanelTitle">Recent Spins Impact Ledger</span>
+                  <span id="retentionTimeScopeBadge" class="time-bound-badge time-24h">Spin Delta</span>
+                </h2>
+                <div class="panel-subtitle" id="rightMidPanelSub">Latest tracks played with start → end listener impact</div>
+              </div>
+              <div class="segmented-tabs">
+                <button type="button" class="seg-btn active" id="tabSpinsBtn">Recent Spins</button>
+                <button type="button" class="seg-btn" id="tabRetentionBtn">Stay</button>
+                <button type="button" class="seg-btn" id="tabEventFeedBtn">Log</button>
+              </div>
+            </div>
+            <div class="panel-body">
+              <div id="recentSpinsFeed" class="ov-spins-feed"></div>
+              <div id="retentionBucketList" class="dist-list" style="display:none"></div>
+              <div id="eventFeedContainer" class="event-feed" style="display:none"></div>
+            </div>
+          </div>
+        </section>
       </div>
 
       <!-- VIEW 2: Listeners -->

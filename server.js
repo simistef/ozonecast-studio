@@ -14,6 +14,7 @@ const {
   getTimeOfDayProfile,
   getTopReturningListeners,
   getTopListenerHabitSummary,
+  getOverviewRotationIntelligence,
   getNewListenerRetentionSummary,
   getListenersHistoricalSummary,
   getAggregatedStats,
@@ -543,6 +544,8 @@ app.get('/api/dashboard', async (req, res) => {
       sortBy: habitSortBy,
       rangeMinutes: habitRangeMinutes,
     });
+    const overviewRangeMinutes = parseInt(req.query.overviewRangeMinutes, 10) === 10080 ? 10080 : 1440;
+    const overviewRotation = getOverviewRotationIntelligence(overviewRangeMinutes, modeForHistory);
 
     // Collect bot activity for dedicated bottom bot card
     const botActivity = getBotActivity(1440, modeForHistory);
@@ -683,6 +686,7 @@ app.get('/api/dashboard', async (req, res) => {
       timeOfDay,
       topReturningListeners,
       topListenerHabits,
+      overviewRotation,
       tagRotationSuggestions,
       listenerRetention: getNewListenerRetentionSummary(1440, modeForHistory),
       history,
@@ -763,6 +767,20 @@ app.get('/api/listeners/habits', (req, res) => {
     res.json({ ok: true, limit: 10, rangeMinutes, sortBy, habits });
   } catch (err) {
     console.error('Error fetching Top 10 listener habits:', err);
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// API: Overview Program Director Rotation & Growth Intelligence
+app.get('/api/overview/rotation', (req, res) => {
+  try {
+    const rangeMinutes = parseInt(req.query.range, 10) === 10080 ? 10080 : 1440;
+    const rawMode = req.query.mode || latestState.activeSourceMode || 'live';
+    const mode = rawMode === 'imported' ? 'live' : rawMode;
+    const overviewRotation = getOverviewRotationIntelligence(rangeMinutes, mode);
+    res.json({ ok: true, rangeMinutes, overviewRotation });
+  } catch (err) {
+    console.error('Error fetching overview rotation intelligence:', err);
     res.status(500).json({ ok: false, error: err.message });
   }
 });

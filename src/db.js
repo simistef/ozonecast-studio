@@ -657,11 +657,11 @@ function getHistoricalTrackChanges(rangeMinutes = 60, sourceMode = null) {
   let snapRows;
   if (sourceMode) {
     snapRows = db
-      .prepare("SELECT ts, current_track, listener_count FROM snapshots WHERE ts >= ? AND source_mode = ? AND current_track IS NOT NULL AND current_track != '' ORDER BY ts ASC")
+      .prepare("SELECT ts, current_track, COALESCE(human_count, listener_count) as listener_count FROM snapshots WHERE ts >= ? AND source_mode = ? AND current_track IS NOT NULL AND current_track != '' ORDER BY ts ASC")
       .all(since, sourceMode);
   } else {
     snapRows = db
-      .prepare("SELECT ts, current_track, listener_count FROM snapshots WHERE ts >= ? AND current_track IS NOT NULL AND current_track != '' ORDER BY ts ASC")
+      .prepare("SELECT ts, current_track, COALESCE(human_count, listener_count) as listener_count FROM snapshots WHERE ts >= ? AND current_track IS NOT NULL AND current_track != '' ORDER BY ts ASC")
       .all(since);
   }
 
@@ -677,13 +677,20 @@ function getHistoricalTrackChanges(rangeMinutes = 60, sourceMode = null) {
   let lastTrack = '';
   for (const s of snapRows) {
     const tNorm = (s.current_track || '').trim().toLowerCase();
+    const count = Number(s.listener_count) || 0;
     if (s.current_track && s.current_track !== lastTrack && !ignoredSet.has(tNorm) && !tNorm.startsWith('/')) {
       lastTrack = s.current_track;
       transitions.push({
         ts: s.ts,
         track: s.current_track,
-        listener_count: s.listener_count || 0,
+        listener_count: count,
+        end_listeners: count,
+        net_delta: 0,
       });
+    } else if (transitions.length > 0 && s.current_track === lastTrack) {
+      const cur = transitions[transitions.length - 1];
+      cur.end_listeners = count;
+      cur.net_delta = count - cur.listener_count;
     }
   }
 
@@ -699,6 +706,8 @@ function getHistoricalTrackChanges(rangeMinutes = 60, sourceMode = null) {
         ts: ev.ts,
         track,
         listener_count: 0,
+        end_listeners: 0,
+        net_delta: 0,
       });
     }
   }
@@ -3951,6 +3960,879 @@ function getTopListenerHabitSummary(limit = 10, sourceMode = 'live', options = {
   }
 }
 
+/**
+ * Computes Program Director Rotation & Growth Intelligence for the Overview Command Center:
+ * - Reconstructs every track spin from SQLite snapshots (start->end human listener delta, hold rate, separation)
+ * - Combines unique human drop-offs (Station Admin & bots excluded) + session bounce/stay stats
+ * - Produces 4 Decision KPIs, Actionable Rotation Brief, Songs & Artists Promote/Cut Scorecards,
+ *   4-Daypart Clock Health, and Recent Spins Impact Ledger.
+ */
+function getOverviewRotationIntelligence(rangeMinutes = 1440, sourceMode = 'live') {
+  const safeRange = rangeMinutes === 10080 ? 10080 : (rangeMinutes === 0 ? 0 : 1440);
+  const mode = sourceMode === 'imported' ? 'live' : (sourceMode || 'live');
+  const now = Date.now();
+  const since = safeRange > 0 ? now - safeRange * 60 * 1000 : 0;
+
+  const DAYPART_DEFS = [
+    { key: 'morning', label: 'Morning Drive', shortLabel: 'Morning', emoji: '🌅', hoursLabel: '06:00–11:00' },
+    { key: 'midday', label: 'Midday / Work', shortLabel: 'Midday', emoji: '☀️', hoursLabel: '11:00–17:00' },
+    { key: 'evening', label: 'Evening Prime', shortLabel: 'Evening', emoji: '🌆', hoursLabel: '17:00–23:00' },
+    { key: 'lateNight', label: 'Late Night', shortLabel: 'Late Night', emoji: '🌙', hoursLabel: '23:00–06:00' },
+  ];
+
+  const getDaypartKey = (ts) => {
+    const h = new Date(ts).getHours();
+    if (h >= 6 && h < 11) return 'morning';
+    if (h >= 11 && h < 17) return 'midday';
+    if (h >= 17 && h < 23) return 'evening';
+    return 'lateNight';
+  };
+
+  const decodeTrackTitle = (raw) => {
+    if (!raw) return '';
+    return String(raw)
+      .replace(/&amp;/gi, '&')
+      .replace(/&#0*39;|&apos;/gi, "'")
+      .replace(/&quot;/gi, '"')
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>')
+      .trim();
+  };
+
+  const parseArtistFromTrack = (track) => {
+    const clean = decodeTrackTitle(track);
+    const sepMatch = clean.match(/^(.+?)\s+[-–—]\s+(.+)$/);
+    if (sepMatch && sepMatch[1]) {
+      const a = sepMatch[1].trim();
+      if (a.length >= 2 && a.length <= 64) return a;
+    }
+    return '';
+  };
+
+  const formatStayBrief = (sec) => {
+    const s = Math.max(0, Math.round(Number(sec) || 0));
+    if (s < 60) return `${s}s`;
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    if (h > 0) return m > 0 ? `${h}h ${m}m` : `${h}h`;
+    return `${m}m`;
+  };
+
+  const formatExitClock = (sec) => {
+    const s = Math.max(0, Math.round(Number(sec) || 0));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return `${m}:${String(r).padStart(2, '0')}`;
+  };
+
+  const emptyDayparts = DAYPART_DEFS.map(d => ({
+    ...d,
+    avgListeners: 0,
+    peakListeners: 0,
+    sessions: 0,
+    uniqueListeners: 0,
+    bounceRatePct: 0,
+    avgStaySec: 0,
+    medianStaySec: 0,
+    spins: 0,
+    healthStatus: 'quiet',
+    topTrack: null,
+    worstTrack: null,
+  }));
+
+  const emptyResult = {
+    rangeMinutes: safeRange,
+    sourceMode: mode,
+    kpis: {
+      hookRatePct: 0,
+      newHookRatePct: 0,
+      hookedSessions: 0,
+      bouncedSessions: 0,
+      totalSessions: 0,
+      medianStaySec: 0,
+      avgStaySec: 0,
+      returnRatePct: 0,
+      uniqueListeners: 0,
+      rotationHealthScore: 0,
+      totalSpins: 0,
+      crowdBuilderSpins: 0,
+      heldSpins: 0,
+      tuneOutSpins: 0,
+      avgNetDeltaPerSpin: 0,
+      biggestGrowthLever: null,
+    },
+    recommendations: [],
+    scorecard: {
+      promoteSongs: [],
+      cutSongs: [],
+      promoteArtists: [],
+      cutArtists: [],
+      burnoutAlerts: [],
+    },
+    dayparts: emptyDayparts,
+    recentSpins: [],
+  };
+
+  try {
+    // 1. Build ignored/placeholder track set
+    const ignoredSet = new Set(BUILTIN_IGNORED_TRACKS.map(t => t.toLowerCase().trim()));
+    try {
+      const customIgnored = db.prepare('SELECT track FROM ignored_detractor_tracks').all();
+      for (const r of customIgnored) {
+        if (r.track) ignoredSet.add(decodeTrackTitle(r.track).toLowerCase());
+      }
+    } catch (_) {}
+
+    const isValidSongTrack = (raw) => {
+      const clean = decodeTrackTitle(raw);
+      if (!clean || clean.length < 3) return false;
+      const low = clean.toLowerCase();
+      if (low.startsWith('/')) return false;
+      if (ignoredSet.has(low)) return false;
+      return true;
+    };
+
+    // 2. Fetch snapshots to reconstruct track spins & daypart concurrency
+    const snapRows = db.prepare(`
+      SELECT
+        ts,
+        COALESCE(human_count, listener_count) as listeners,
+        current_track
+      FROM snapshots
+      WHERE source_mode = ?
+        AND (? = 0 OR ts >= ?)
+      ORDER BY ts ASC
+    `).all(mode, since, since);
+
+    const daypartSnapStats = {};
+    for (const d of DAYPART_DEFS) {
+      daypartSnapStats[d.key] = { sumListeners: 0, samples: 0, peakListeners: 0 };
+    }
+
+    const spins = [];
+    let currentSpin = null;
+    const MAX_GAP_MS = 10 * 60 * 1000;
+
+    for (const s of snapRows) {
+      const ts = Number(s.ts) || 0;
+      const listeners = Math.max(0, Number(s.listeners) || 0);
+      const dpKey = getDaypartKey(ts);
+      const dpStat = daypartSnapStats[dpKey];
+      dpStat.sumListeners += listeners;
+      dpStat.samples++;
+      if (listeners > dpStat.peakListeners) dpStat.peakListeners = listeners;
+
+      const cleanTrack = decodeTrackTitle(s.current_track);
+      const valid = isValidSongTrack(cleanTrack);
+      const normTrack = cleanTrack.toLowerCase();
+
+      if (!valid) {
+        if (currentSpin) {
+          spins.push(currentSpin);
+          currentSpin = null;
+        }
+        continue;
+      }
+
+      if (
+        currentSpin &&
+        currentSpin.normTrack === normTrack &&
+        ts - currentSpin.endTs <= MAX_GAP_MS
+      ) {
+        currentSpin.endTs = ts;
+        currentSpin.endListeners = listeners;
+        currentSpin.peakListeners = Math.max(currentSpin.peakListeners, listeners);
+        currentSpin.minListeners = Math.min(currentSpin.minListeners, listeners);
+        currentSpin.samples++;
+      } else {
+        if (currentSpin) spins.push(currentSpin);
+        currentSpin = {
+          track: cleanTrack,
+          normTrack,
+          artist: parseArtistFromTrack(cleanTrack),
+          startTs: ts,
+          endTs: ts,
+          startListeners: listeners,
+          endListeners: listeners,
+          peakListeners: listeners,
+          minListeners: listeners,
+          samples: 1,
+          daypartKey: dpKey,
+          joins: 0,
+          drops: 0,
+          isLive: false,
+        };
+      }
+    }
+    if (currentSpin) {
+      currentSpin.isLive = now - currentSpin.endTs <= 90 * 1000;
+      spins.push(currentSpin);
+    }
+
+    // Filter out tiny 1-sample glitches unless it's currently live or has meaningful spacing
+    const validSpins = spins
+      .map((sp, idx) => {
+        const nextSpin = spins[idx + 1];
+        const inferredDurationSec = sp.endTs > sp.startTs
+          ? Math.round((sp.endTs - sp.startTs) / 1000)
+          : (nextSpin && nextSpin.startTs - sp.startTs <= 8 * 60 * 1000
+              ? Math.round((nextSpin.startTs - sp.startTs) / 1000)
+              : 180);
+        const netDelta = sp.endListeners - sp.startListeners;
+        return {
+          ...sp,
+          durationSec: Math.max(10, inferredDurationSec),
+          netDelta,
+        };
+      })
+      .filter(sp => sp.samples >= 2 || sp.isLive || sp.durationSec >= 30);
+
+    // 3. Query human listener sessions in the same window (merged by tag identity)
+    const sessionRows = db.prepare(`
+      SELECT
+        ${LISTENER_IDENTITY_SQL} as identity_key,
+        ls.ip,
+        ls.first_seen,
+        ls.last_seen,
+        ls.duration_seconds,
+        ls.is_active,
+        ls.last_track,
+        ls.last_track_progress_sec
+      FROM listener_sessions ls
+      LEFT JOIN ip_aliases ia ON ls.ip = ia.ip
+      WHERE ls.source_mode = ?
+        AND (? = 0 OR ls.last_seen >= ?)
+        AND ls.ip NOT IN (${ADMIN_IP_SUBQUERY})
+        AND ls.category != 'Bot / Ripper'
+        AND ls.ip NOT IN (SELECT ip FROM bot_ips)
+        AND LOWER(ls.user_agent) NOT LIKE '%bot%'
+        AND LOWER(ls.user_agent) NOT LIKE '%onlineradiobox%'
+        AND LOWER(ls.user_agent) NOT LIKE '%crawler%'
+        AND LOWER(ls.user_agent) NOT LIKE '%spider%'
+        AND LOWER(ls.user_agent) NOT LIKE '%streamripper%'
+        AND ls.duration_seconds >= 15
+    `).all(mode, since, since);
+
+    const daypartSessions = {};
+    for (const d of DAYPART_DEFS) {
+      daypartSessions[d.key] = {
+        sessions: 0,
+        bounces: 0,
+        durations: [],
+        identities: new Set(),
+        dropsByTrack: new Map(),
+      };
+    }
+
+    const allDurations = [];
+    const identitySessionCounts = new Map();
+    let hookedSessions = 0;
+    let bouncedSessions = 0;
+
+    for (const s of sessionRows) {
+      const dur = Math.max(15, Number(s.duration_seconds) || 0);
+      const startTs = Number(s.first_seen) || (Number(s.last_seen) - dur * 1000);
+      const endTs = Number(s.last_seen) || now;
+      const dpKey = getDaypartKey(startTs);
+      const dp = daypartSessions[dpKey];
+
+      allDurations.push(dur);
+      if (dur >= 300) hookedSessions++;
+      else bouncedSessions++;
+
+      identitySessionCounts.set(s.identity_key, (identitySessionCounts.get(s.identity_key) || 0) + 1);
+
+      dp.sessions++;
+      dp.durations.push(dur);
+      dp.identities.add(s.identity_key);
+      if (dur < 300) dp.bounces++;
+
+      // Attribute session join / drop into matching spin window
+      for (let i = validSpins.length - 1; i >= 0; i--) {
+        const sp = validSpins[i];
+        const spEnd = sp.endTs + 20000;
+        if (startTs >= sp.startTs - 15000 && startTs <= spEnd) {
+          sp.joins++;
+          break;
+        }
+        if (sp.startTs < startTs - 10 * 60 * 1000) break;
+      }
+
+      if (Number(s.is_active) === 0) {
+        const dropTrackClean = decodeTrackTitle(s.last_track);
+        if (isValidSongTrack(dropTrackClean)) {
+          const dropDpKey = getDaypartKey(endTs);
+          const dropMap = daypartSessions[dropDpKey].dropsByTrack;
+          const normT = dropTrackClean.toLowerCase();
+          if (!dropMap.has(normT)) {
+            dropMap.set(normT, { track: dropTrackClean, identities: new Set(), exitSecs: [] });
+          }
+          const dEntry = dropMap.get(normT);
+          dEntry.identities.add(s.identity_key);
+          if (Number(s.last_track_progress_sec) > 0) {
+            dEntry.exitSecs.push(Number(s.last_track_progress_sec));
+          }
+
+          for (let i = validSpins.length - 1; i >= 0; i--) {
+            const sp = validSpins[i];
+            if (endTs >= sp.startTs - 15000 && endTs <= sp.endTs + 30000) {
+              sp.drops++;
+              break;
+            }
+            if (sp.startTs < endTs - 10 * 60 * 1000) break;
+          }
+        }
+      }
+    }
+
+    const totalSessions = sessionRows.length;
+    const hookRatePct = totalSessions > 0 ? Math.round((hookedSessions / totalSessions) * 100) : 0;
+
+    allDurations.sort((a, b) => a - b);
+    const medianStaySec = allDurations.length > 0
+      ? allDurations[Math.floor(allDurations.length / 2)]
+      : 0;
+    const avgStaySec = allDurations.length > 0
+      ? Math.round(allDurations.reduce((a, b) => a + b, 0) / allDurations.length)
+      : 0;
+
+    const retentionSummary = getNewListenerRetentionSummary(safeRange, mode);
+    const uniqueListeners = Math.max(identitySessionCounts.size, retentionSummary.totalUnique || 0);
+    const returnRatePct = retentionSummary.returnRate || 0;
+    const newHookRatePct = retentionSummary.attractionRate || hookRatePct;
+
+    // 4. Get Detractor Songs (unique human listener drop-offs)
+    const detractorSongs = getDetractorSongs(safeRange, mode, true, 40);
+    const detractorByNorm = new Map();
+    for (const ds of detractorSongs) {
+      const clean = decodeTrackTitle(ds.track);
+      detractorByNorm.set(clean.toLowerCase(), { ...ds, track: clean });
+    }
+
+    // 5. Aggregate per-song, per-artist, and per-daypart spin performance
+    const songStatsMap = new Map();
+    const artistStatsMap = new Map();
+    const daypartTrackMap = {};
+    for (const d of DAYPART_DEFS) daypartTrackMap[d.key] = new Map();
+
+    let crowdBuilderSpins = 0;
+    let heldSpins = 0;
+    let tuneOutSpins = 0;
+    let sumNetDelta = 0;
+
+    for (const sp of validSpins) {
+      sumNetDelta += sp.netDelta;
+      if (sp.netDelta > 0) crowdBuilderSpins++;
+      else if (sp.netDelta === 0) heldSpins++;
+      else tuneOutSpins++;
+
+      // Song stats
+      if (!songStatsMap.has(sp.normTrack)) {
+        songStatsMap.set(sp.normTrack, {
+          track: sp.track,
+          normTrack: sp.normTrack,
+          artist: sp.artist,
+          spins: 0,
+          totalNetDelta: 0,
+          heldCount: 0,
+          gainedCount: 0,
+          lostCount: 0,
+          sumStartListeners: 0,
+          sumEndListeners: 0,
+          spinTimestamps: [],
+          lastPlayedTs: 0,
+          totalJoins: 0,
+          totalDropsInSpin: 0,
+        });
+      }
+      const st = songStatsMap.get(sp.normTrack);
+      st.spins++;
+      st.totalNetDelta += sp.netDelta;
+      if (sp.netDelta >= 0) st.heldCount++;
+      if (sp.netDelta > 0) st.gainedCount++;
+      if (sp.netDelta < 0) st.lostCount++;
+      st.sumStartListeners += sp.startListeners;
+      st.sumEndListeners += sp.endListeners;
+      st.spinTimestamps.push(sp.startTs);
+      st.lastPlayedTs = Math.max(st.lastPlayedTs, sp.endTs);
+      st.totalJoins += sp.joins;
+      st.totalDropsInSpin += sp.drops;
+
+      // Daypart track map
+      const dpTMap = daypartTrackMap[sp.daypartKey];
+      if (!dpTMap.has(sp.normTrack)) {
+        dpTMap.set(sp.normTrack, { track: sp.track, spins: 0, totalNetDelta: 0, heldCount: 0, sumStart: 0 });
+      }
+      const dpT = dpTMap.get(sp.normTrack);
+      dpT.spins++;
+      dpT.totalNetDelta += sp.netDelta;
+      if (sp.netDelta >= 0) dpT.heldCount++;
+      dpT.sumStart += sp.startListeners;
+
+      // Artist stats
+      if (sp.artist) {
+        const aNorm = sp.artist.toLowerCase();
+        if (!artistStatsMap.has(aNorm)) {
+          artistStatsMap.set(aNorm, {
+            artist: sp.artist,
+            normArtist: aNorm,
+            tracks: new Set(),
+            spins: 0,
+            totalNetDelta: 0,
+            heldCount: 0,
+            lostCount: 0,
+            sumStartListeners: 0,
+            uniqueDrops: 0,
+            earlyDrops30s: 0,
+            spinTimestamps: [],
+            lastPlayedTs: 0,
+          });
+        }
+        const ast = artistStatsMap.get(aNorm);
+        ast.tracks.add(sp.track);
+        ast.spins++;
+        ast.totalNetDelta += sp.netDelta;
+        if (sp.netDelta >= 0) ast.heldCount++;
+        if (sp.netDelta < 0) ast.lostCount++;
+        ast.sumStartListeners += sp.startListeners;
+        ast.spinTimestamps.push(sp.startTs);
+        ast.lastPlayedTs = Math.max(ast.lastPlayedTs, sp.endTs);
+      }
+    }
+
+    // Merge detractor drop-off data into songStatsMap & artistStatsMap (even for tracks with drops whose spins aged out)
+    for (const [normT, ds] of detractorByNorm.entries()) {
+      if (!songStatsMap.has(normT)) {
+        songStatsMap.set(normT, {
+          track: ds.track,
+          normTrack: normT,
+          artist: parseArtistFromTrack(ds.track),
+          spins: 1,
+          totalNetDelta: -Number(ds.uniqueIps || 0),
+          heldCount: 0,
+          gainedCount: 0,
+          lostCount: 1,
+          sumStartListeners: Number(ds.uniqueIps || 1),
+          sumEndListeners: 0,
+          spinTimestamps: [Number(ds.lastDropTs) || now],
+          lastPlayedTs: Number(ds.lastDropTs) || now,
+          totalJoins: 0,
+          totalDropsInSpin: Number(ds.uniqueIps || 0),
+        });
+      }
+      const st = songStatsMap.get(normT);
+      st.uniqueDrops = Number(ds.uniqueIps || 0);
+      st.earlyDrops30s = Number(ds.earlyDropoffs30s || 0);
+      st.midDrops2m = Number(ds.midDropoffs2m || 0);
+      st.avgExitSec = Number(ds.avgPlaytimeWhenLeftSec || 0);
+      st.avgStayBeforeLeaveSec = Number(ds.avgStationStaySec || 0);
+
+      if (st.artist) {
+        const aNorm = st.artist.toLowerCase();
+        if (!artistStatsMap.has(aNorm)) {
+          artistStatsMap.set(aNorm, {
+            artist: st.artist,
+            normArtist: aNorm,
+            tracks: new Set([st.track]),
+            spins: 1,
+            totalNetDelta: -Number(ds.uniqueIps || 0),
+            heldCount: 0,
+            lostCount: 1,
+            sumStartListeners: Number(ds.uniqueIps || 1),
+            uniqueDrops: 0,
+            earlyDrops30s: 0,
+            spinTimestamps: [Number(ds.lastDropTs) || now],
+            lastPlayedTs: Number(ds.lastDropTs) || now,
+          });
+        }
+        const ast = artistStatsMap.get(aNorm);
+        ast.uniqueDrops += Number(ds.uniqueIps || 0);
+        ast.earlyDrops30s += Number(ds.earlyDropoffs30s || 0);
+      }
+    }
+
+    const computeMinGapMinutes = (timestamps) => {
+      if (!timestamps || timestamps.length < 2) return null;
+      const sorted = [...timestamps].sort((a, b) => a - b);
+      let minGap = Infinity;
+      for (let i = 1; i < sorted.length; i++) {
+        const gapMin = Math.round((sorted[i] - sorted[i - 1]) / 60000);
+        if (gapMin >= 5 && gapMin < minGap) minGap = gapMin;
+      }
+      return Number.isFinite(minGap) ? minGap : null;
+    };
+
+    const songEntries = Array.from(songStatsMap.values()).map(st => {
+      const uniqueDrops = Number(st.uniqueDrops || 0);
+      const holdRatePct = st.spins > 0 ? Math.round((st.heldCount / st.spins) * 100) : 0;
+      const avgStartListeners = st.spins > 0 ? Number((st.sumStartListeners / st.spins).toFixed(1)) : 0;
+      const avgEndListeners = st.spins > 0 ? Number((st.sumEndListeners / st.spins).toFixed(1)) : 0;
+      const minGapMinutes = computeMinGapMinutes(st.spinTimestamps);
+      const spinsPerDay = safeRange > 0 ? Number((st.spins / Math.max(1, safeRange / 1440)).toFixed(1)) : st.spins;
+      const burnout = Boolean(
+        (st.spins >= 3 && minGapMinutes !== null && minGapMinutes <= 180) ||
+        (spinsPerDay >= 3 && (uniqueDrops >= 1 || st.totalNetDelta < 0))
+      );
+
+      return {
+        track: st.track,
+        artist: st.artist,
+        spins: st.spins,
+        totalNetDelta: st.totalNetDelta,
+        avgNetDelta: Number((st.totalNetDelta / Math.max(1, st.spins)).toFixed(2)),
+        holdRatePct,
+        uniqueDrops,
+        earlyDrops30s: Number(st.earlyDrops30s || 0),
+        avgExitSec: Number(st.avgExitSec || 0),
+        avgStartListeners,
+        avgEndListeners,
+        minGapMinutes,
+        spinsPerDay,
+        burnout,
+        lastPlayedTs: st.lastPlayedTs,
+      };
+    });
+
+    // Cut / Demote Songs: actual tune-out killers (net negative listeners, 2+ unique exits, or early <30s exits / non-growing drop)
+    const cutSongs = songEntries
+      .filter(s =>
+        s.totalNetDelta < 0 ||
+        s.uniqueDrops >= 2 ||
+        (s.uniqueDrops >= 1 && (s.totalNetDelta <= 0 || s.earlyDrops30s >= 1))
+      )
+      .sort((a, b) => {
+        const killA = a.uniqueDrops * 4 + a.earlyDrops30s * 2 + Math.max(0, -a.totalNetDelta) * 2.5;
+        const killB = b.uniqueDrops * 4 + b.earlyDrops30s * 2 + Math.max(0, -b.totalNetDelta) * 2.5;
+        return killB - killA || b.uniqueDrops - a.uniqueDrops;
+      })
+      .slice(0, 6);
+
+    const cutSongSet = new Set(cutSongs.map(s => s.track.toLowerCase()));
+
+    // Promote Songs: positive net delta OR high hold rate with zero drops & active listeners (never overlapping with Cut)
+    const promoteSongs = songEntries
+      .filter(s =>
+        !cutSongSet.has(s.track.toLowerCase()) &&
+        (s.totalNetDelta > 0 || (s.holdRatePct >= 80 && s.uniqueDrops === 0 && s.avgStartListeners > 0))
+      )
+      .sort((a, b) => {
+        const scoreA = a.totalNetDelta * 3 + (a.holdRatePct / 20) + Math.min(a.spins, 5) * 0.8 - a.uniqueDrops * 4;
+        const scoreB = b.totalNetDelta * 3 + (b.holdRatePct / 20) + Math.min(b.spins, 5) * 0.8 - b.uniqueDrops * 4;
+        return scoreB - scoreA || b.spins - a.spins;
+      })
+      .slice(0, 6);
+
+    // Artist Scorecard
+    const artistEntries = Array.from(artistStatsMap.values()).map(ast => {
+      const holdRatePct = ast.spins > 0 ? Math.round((ast.heldCount / ast.spins) * 100) : 0;
+      const minGapMinutes = computeMinGapMinutes(ast.spinTimestamps);
+      const spinsPerDay = safeRange > 0 ? Number((ast.spins / Math.max(1, safeRange / 1440)).toFixed(1)) : ast.spins;
+      const burnout = Boolean(
+        (ast.spins >= 4 && minGapMinutes !== null && minGapMinutes <= 90) ||
+        (spinsPerDay >= 4 && (ast.uniqueDrops >= 2 || ast.totalNetDelta < 0))
+      );
+      return {
+        artist: ast.artist,
+        trackCount: ast.tracks.size,
+        spins: ast.spins,
+        totalNetDelta: ast.totalNetDelta,
+        holdRatePct,
+        uniqueDrops: ast.uniqueDrops,
+        earlyDrops30s: ast.earlyDrops30s,
+        avgStartListeners: ast.spins > 0 ? Number((ast.sumStartListeners / ast.spins).toFixed(1)) : 0,
+        minGapMinutes,
+        spinsPerDay,
+        burnout,
+        lastPlayedTs: ast.lastPlayedTs,
+      };
+    });
+
+    const cutArtists = artistEntries
+      .filter(a =>
+        a.totalNetDelta < 0 ||
+        a.uniqueDrops >= 2 ||
+        (a.uniqueDrops >= 1 && (a.totalNetDelta <= 0 || a.earlyDrops30s >= 1))
+      )
+      .sort((a, b) => {
+        const kA = a.uniqueDrops * 4 + a.earlyDrops30s * 2 + Math.max(0, -a.totalNetDelta) * 2.5;
+        const kB = b.uniqueDrops * 4 + b.earlyDrops30s * 2 + Math.max(0, -b.totalNetDelta) * 2.5;
+        return kB - kA || b.uniqueDrops - a.uniqueDrops;
+      })
+      .slice(0, 6);
+
+    const cutArtistSet = new Set(cutArtists.map(a => a.artist.toLowerCase()));
+
+    const promoteArtists = artistEntries
+      .filter(a =>
+        !cutArtistSet.has(a.artist.toLowerCase()) &&
+        (a.totalNetDelta > 0 || (a.holdRatePct >= 80 && a.uniqueDrops === 0 && a.avgStartListeners > 0))
+      )
+      .sort((a, b) => {
+        const sA = a.totalNetDelta * 3 + (a.holdRatePct / 20) + Math.min(a.spins, 6) * 0.6 - a.uniqueDrops * 3;
+        const sB = b.totalNetDelta * 3 + (b.holdRatePct / 20) + Math.min(b.spins, 6) * 0.6 - b.uniqueDrops * 3;
+        return sB - sA || b.spins - a.spins;
+      })
+      .slice(0, 6);
+
+    const burnoutAlerts = [
+      ...songEntries.filter(s => s.burnout).map(s => ({
+        type: 'song',
+        name: s.track,
+        spins: s.spins,
+        minGapMinutes: s.minGapMinutes,
+        uniqueDrops: s.uniqueDrops,
+        totalNetDelta: s.totalNetDelta,
+      })),
+      ...artistEntries.filter(a => a.burnout).map(a => ({
+        type: 'artist',
+        name: a.artist,
+        spins: a.spins,
+        minGapMinutes: a.minGapMinutes,
+        uniqueDrops: a.uniqueDrops,
+        totalNetDelta: a.totalNetDelta,
+      })),
+    ].sort((a, b) => b.spins - a.spins).slice(0, 5);
+
+    // 6. Daypart Clock Health
+    const dayparts = DAYPART_DEFS.map(def => {
+      const sn = daypartSnapStats[def.key];
+      const ss = daypartSessions[def.key];
+      const avgListeners = sn.samples > 0 ? Number((sn.sumListeners / sn.samples).toFixed(1)) : 0;
+      const bounceRatePct = ss.sessions > 0 ? Math.round((ss.bounces / ss.sessions) * 100) : 0;
+      const sortedDur = [...ss.durations].sort((a, b) => a - b);
+      const dpAvgStay = sortedDur.length > 0 ? Math.round(sortedDur.reduce((a, b) => a + b, 0) / sortedDur.length) : 0;
+      const dpMedStay = sortedDur.length > 0 ? sortedDur[Math.floor(sortedDur.length / 2)] : 0;
+
+      const dpTracks = Array.from(daypartTrackMap[def.key].values());
+      const topTrackObj = dpTracks
+        .filter(t => t.totalNetDelta > 0 || (t.heldCount === t.spins && t.sumStart > 0))
+        .sort((a, b) => b.totalNetDelta - a.totalNetDelta || b.spins - a.spins)[0] || null;
+
+      const dpDrops = Array.from(ss.dropsByTrack.values())
+        .map(d => ({
+          track: d.track,
+          uniqueDrops: d.identities.size,
+          avgExitSec: d.exitSecs.length > 0 ? Math.round(d.exitSecs.reduce((a, b) => a + b, 0) / d.exitSecs.length) : 0,
+        }))
+        .sort((a, b) => b.uniqueDrops - a.uniqueDrops);
+
+      let worstTrackObj = dpDrops[0] || null;
+      if (!worstTrackObj) {
+        const negTrack = dpTracks.filter(t => t.totalNetDelta < 0).sort((a, b) => a.totalNetDelta - b.totalNetDelta)[0];
+        if (negTrack) {
+          worstTrackObj = { track: negTrack.track, uniqueDrops: Math.abs(negTrack.totalNetDelta), avgExitSec: 0 };
+        }
+      }
+
+      let healthStatus = 'quiet';
+      if (ss.sessions >= 2 || sn.samples > 0) {
+        if (bounceRatePct >= 45) healthStatus = 'leak';
+        else if (bounceRatePct >= 28 || (dpAvgStay > 0 && dpAvgStay < 600)) healthStatus = 'watch';
+        else healthStatus = 'strong';
+      }
+
+      return {
+        ...def,
+        avgListeners,
+        peakListeners: sn.peakListeners,
+        sessions: ss.sessions,
+        uniqueListeners: ss.identities.size,
+        bounceRatePct,
+        avgStaySec: dpAvgStay,
+        medianStaySec: dpMedStay,
+        spins: dpTracks.reduce((acc, t) => acc + t.spins, 0),
+        healthStatus,
+        topTrack: topTrackObj
+          ? {
+              track: topTrackObj.track,
+              netDelta: topTrackObj.totalNetDelta,
+              spins: topTrackObj.spins,
+              holdRatePct: Math.round((topTrackObj.heldCount / Math.max(1, topTrackObj.spins)) * 100),
+            }
+          : null,
+        worstTrack: worstTrackObj,
+      };
+    });
+
+    // 7. Rotation Health Score & Biggest Growth Lever
+    const totalSpins = validSpins.length;
+    const rotationHealthScore = totalSpins > 0
+      ? Math.round(((crowdBuilderSpins + heldSpins) / totalSpins) * 100)
+      : hookRatePct;
+    const avgNetDeltaPerSpin = totalSpins > 0 ? Number((sumNetDelta / totalSpins).toFixed(2)) : 0;
+
+    const activeDayparts = dayparts.filter(d => d.sessions >= 1);
+    let biggestGrowthLever = null;
+    if (activeDayparts.length > 0) {
+      const worstDp = [...activeDayparts].sort((a, b) => b.bounceRatePct - a.bounceRatePct || a.avgStaySec - b.avgStaySec)[0];
+      const bestDp = [...activeDayparts].sort((a, b) => a.bounceRatePct - b.bounceRatePct || b.avgStaySec - a.avgStaySec)[0];
+      const deltaVsBestPct = Math.max(0, worstDp.bounceRatePct - bestDp.bounceRatePct);
+      biggestGrowthLever = {
+        daypartKey: worstDp.key,
+        label: worstDp.label,
+        emoji: worstDp.emoji,
+        hoursLabel: worstDp.hoursLabel,
+        bounceRatePct: worstDp.bounceRatePct,
+        avgStaySec: worstDp.avgStaySec,
+        avgListeners: worstDp.avgListeners,
+        bestDaypartLabel: bestDp.label,
+        bestBounceRatePct: bestDp.bounceRatePct,
+        deltaVsBestPct,
+        reason: worstDp.bounceRatePct >= 30
+          ? `${worstDp.bounceRatePct}% bounce (<5m) vs ${bestDp.bounceRatePct}% in ${bestDp.shortLabel}`
+          : `Avg stay ${formatStayBrief(worstDp.avgStaySec)} • ${worstDp.sessions} tune-ins`,
+      };
+    }
+
+    // 8. Actionable Program Director Recommendations ("What to Change Next")
+    const recommendations = [];
+
+    if (cutSongs.length > 0) {
+      const topCut = cutSongs[0];
+      const top3Names = cutSongs.slice(0, 3).map(s => `"${s.track}"`).join(', ');
+      const totalCutDrops = cutSongs.slice(0, 3).reduce((acc, s) => acc + (s.uniqueDrops || Math.max(0, -s.totalNetDelta)), 0);
+      const exitNote = topCut.avgExitSec > 0
+        ? ` Top killer "${topCut.track}" loses listeners around ${formatExitClock(topCut.avgExitSec)} into the song.`
+        : '';
+      recommendations.push({
+        severity: 'cut',
+        badge: '🔴 CUT / DEMOTE',
+        title: `Demote or replace ${cutSongs.slice(0, 3).length} high-churn track${cutSongs.slice(0, 3).length === 1 ? '' : 's'}`,
+        detail: `${top3Names} accounted for ${totalCutDrops} listener drop-off${totalCutDrops === 1 ? '' : 's'}.${exitNote} Move out of peak clocks or cut from active rotation.`,
+        targetNav: 'detractors',
+        ctaLabel: 'Review Top & Flop',
+      });
+    }
+
+    if (promoteSongs.length > 0) {
+      const topWinners = promoteSongs.slice(0, 3);
+      const names = topWinners.map(s => `"${s.track}"`).join(', ');
+      const totalGain = topWinners.reduce((acc, s) => acc + Math.max(0, s.totalNetDelta), 0);
+      recommendations.push({
+        severity: 'promote',
+        badge: '🟢 PROMOTE TO POWER',
+        title: `Increase rotation weight on ${topWinners.length} crowd-building track${topWinners.length === 1 ? '' : 's'}`,
+        detail: `${names} ${totalGain > 0 ? `gained +${totalGain} net listeners` : 'held 100% of listeners'} across ${topWinners.reduce((a, s) => a + s.spins, 0)} spins with minimal tune-outs. Great anchors for top-of-hour hooks.`,
+        targetNav: 'schedule',
+        ctaLabel: 'Check Peak Hours',
+      });
+    }
+
+    if (burnoutAlerts.length > 0) {
+      const b = burnoutAlerts[0];
+      const gapText = b.minGapMinutes ? ` (min separation: ${b.minGapMinutes}m)` : '';
+      recommendations.push({
+        severity: 'burnout',
+        badge: '⚠️ BURNOUT RISK',
+        title: `Widen rotation separation for "${b.name}"`,
+        detail: `Spun ${b.spins}× in this window${gapText}${b.uniqueDrops > 0 ? ` with ${b.uniqueDrops} drop-off${b.uniqueDrops === 1 ? '' : 's'}` : ''}. Increase artist/song separation rules to prevent listener fatigue.`,
+        targetNav: 'detractors',
+        ctaLabel: 'Inspect Rotation',
+      });
+    }
+
+    if (biggestGrowthLever && (biggestGrowthLever.bounceRatePct >= 30 || biggestGrowthLever.deltaVsBestPct >= 15)) {
+      recommendations.push({
+        severity: 'clock',
+        badge: '🎯 CLOCK OPPORTUNITY',
+        title: `Tighten music hooks in ${biggestGrowthLever.label} (${biggestGrowthLever.hoursLabel})`,
+        detail: `${biggestGrowthLever.bounceRatePct}% of tune-ins bounce under 5 min (vs ${biggestGrowthLever.bestBounceRatePct}% in ${biggestGrowthLever.bestDaypartLabel}). Place your highest-hold songs at :00, :20, and :40 in this clock.`,
+        targetNav: 'schedule',
+        ctaLabel: 'Open Time Slots',
+      });
+    }
+
+    if (totalSessions >= 3) {
+      if (hookRatePct < 60) {
+        recommendations.push({
+          severity: 'hook',
+          badge: '📈 FIRST-IMPRESSION LEAK',
+          title: `${100 - hookRatePct}% of sessions leave within 5 minutes`,
+          detail: `Only ${hookRatePct}% of tune-ins pass the 5-minute mark (median stay: ${formatStayBrief(medianStaySec)}). Reduce long intros, obscure deep cuts, and dead air between transitions to convert new visitors.`,
+          targetNav: 'listeners',
+          ctaLabel: 'View Retention',
+        });
+      } else if (recommendations.length < 3) {
+        recommendations.push({
+          severity: 'promote',
+          badge: '✅ STRONG HOOK RATE',
+          title: `${hookRatePct}% of listeners stay past the first 5 minutes`,
+          detail: `Median stay is ${formatStayBrief(medianStaySec)} with a ${returnRatePct}% return rate across ${uniqueListeners} human listeners. Keep current core sound and focus on promoting peak slots.`,
+          targetNav: 'listeners',
+          ctaLabel: 'Top 10 Habits',
+        });
+      }
+    }
+
+    if (recommendations.length === 0) {
+      recommendations.push({
+        severity: 'clock',
+        badge: '📡 COLLECTING TELEMETRY',
+        title: 'Gathering track spin & listener retention baselines',
+        detail: 'Keep the stream polling — as songs rotate and listeners tune in, this brief will highlight exact tracks to promote, cut, or re-space.',
+        targetNav: 'listeners',
+        ctaLabel: 'View Listeners',
+      });
+    }
+
+    // 9. Recent Spins Impact Ledger (newest first, up to 20)
+    const recentSpins = [...validSpins]
+      .reverse()
+      .slice(0, 20)
+      .map(sp => ({
+        track: sp.track,
+        artist: sp.artist,
+        startTs: sp.startTs,
+        endTs: sp.endTs,
+        durationSec: sp.durationSec,
+        daypartKey: sp.daypartKey,
+        startListeners: sp.startListeners,
+        endListeners: sp.endListeners,
+        peakListeners: sp.peakListeners,
+        netDelta: sp.netDelta,
+        joins: sp.joins,
+        drops: sp.drops,
+        isLive: sp.isLive,
+      }));
+
+    return {
+      rangeMinutes: safeRange,
+      sourceMode: mode,
+      kpis: {
+        hookRatePct,
+        newHookRatePct,
+        hookedSessions,
+        bouncedSessions,
+        totalSessions,
+        medianStaySec,
+        avgStaySec,
+        returnRatePct,
+        uniqueListeners,
+        rotationHealthScore,
+        totalSpins,
+        crowdBuilderSpins,
+        heldSpins,
+        tuneOutSpins,
+        avgNetDeltaPerSpin,
+        biggestGrowthLever,
+      },
+      recommendations: recommendations.slice(0, 5),
+      scorecard: {
+        promoteSongs,
+        cutSongs,
+        promoteArtists,
+        cutArtists,
+        burnoutAlerts,
+      },
+      dayparts,
+      recentSpins,
+    };
+  } catch (err) {
+    console.error('Error computing overview rotation intelligence:', err);
+    return emptyResult;
+  }
+}
+
 module.exports = {
   db,
   getConfig,
@@ -3962,6 +4844,7 @@ module.exports = {
   getTimeOfDayProfile,
   getTopReturningListeners,
   getTopListenerHabitSummary,
+  getOverviewRotationIntelligence,
   getNewListenerRetentionSummary,
   getListenersHistoricalSummary,
   getAggregatedStats,

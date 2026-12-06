@@ -6,13 +6,15 @@
   let dedupeListenersSetting = localStorage.getItem('ozonecast_dedupe_listeners') !== '0'; // default true
   let mapViewMode = 'europe'; // 'europe' | 'romania' | 'world'
   let geoTabMode = 'countries'; // 'countries' | 'cities'
-  let rightMidTabMode = 'retention'; // 'retention' | 'events'
+  let rightMidTabMode = 'spins'; // 'spins' | 'retention' | 'events'
   let breakdownScopeMode = localStorage.getItem('ozonecast_breakdown_scope') || 'live'; // 'live' | '24h' | '7d' | 'all'
   let timeOfDayDayMode = localStorage.getItem('ozonecast_time_of_day_day') || 'all'; // 'all' | 'weekdays' | 'weekend' | 'mon' | 'tue' | ...
   let detractorScopeMode = localStorage.getItem('ozonecast_detractor_scope') || 'past_24h';
   let returningSortMode = localStorage.getItem('ozonecast_returning_sort') || 'total_time'; // 'total_time' | 'sessions'
   let habitScopeMode = localStorage.getItem('ozonecast_habit_scope') || 'all_time'; // 'all_time' | 'past_30d' | 'past_7d'
   let habitSortMode = localStorage.getItem('ozonecast_habit_sort') || 'total_time'; // 'total_time' | 'sessions'
+  let overviewRotationRange = parseInt(localStorage.getItem('ozonecast_ov_rot_range') || '1440', 10) === 10080 ? 10080 : 1440;
+  let scorecardGroupMode = localStorage.getItem('ozonecast_scorecard_mode') === 'artists' ? 'artists' : 'songs';
   let tableSearchQuery = '';
   let tableCategoryFilter = 'ALL';
   let tableBadgeFilter = 'ALL';
@@ -392,7 +394,7 @@
     try {
       const habitRangeMinutes = getHabitRangeMinutes(habitScopeMode);
       const res = await fetch(
-        `/api/dashboard?rangeMinutes=${selectedRangeMinutes}&returningSortBy=${encodeURIComponent(returningSortMode)}&habitRangeMinutes=${habitRangeMinutes}&habitSortBy=${encodeURIComponent(habitSortMode)}`
+        `/api/dashboard?rangeMinutes=${selectedRangeMinutes}&returningSortBy=${encodeURIComponent(returningSortMode)}&habitRangeMinutes=${habitRangeMinutes}&habitSortBy=${encodeURIComponent(habitSortMode)}&overviewRangeMinutes=${overviewRotationRange}`
       );
       if (!res.ok) {
         console.warn(`Dashboard telemetry HTTP ${res.status}`);
@@ -870,8 +872,11 @@
     }
     renderGeoBreakdown(activeBreakdowns);
 
-    // 4. Historical Chart & Retention / Events
+    // 4. Historical Chart, Overview Rotation Command Center & Retention / Events
     renderHistoryChart(history, dashboardState.trackChanges);
+    if (dashboardState.overviewRotation) {
+      renderOverviewRotationCommandCenter(dashboardState.overviewRotation);
+    }
     renderRetentionAndEvents(activeBreakdowns.durationBuckets, recentEvents);
 
     // 4.5. Time-of-Day Profile, Connected Time Stats, Top 5 Returning & Top 10 Listener Habits
@@ -2405,6 +2410,304 @@
     });
   }
 
+  function renderRecentSpinsFeed(spins) {
+    const el = document.getElementById('recentSpinsFeed');
+    if (!el) return;
+    const list = Array.isArray(spins) ? spins : [];
+    if (list.length === 0) {
+      el.innerHTML = `<div style="color:var(--text-muted);font-size:12.5px;padding:10px 0">No track spins recorded in this window yet.</div>`;
+      return;
+    }
+
+    el.innerHTML = list.map(sp => {
+      const timeStr = new Date(sp.startTs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      const delta = Number(sp.netDelta) || 0;
+      const deltaCls = delta > 0 ? 'pos' : (delta < 0 ? 'neg' : 'flat');
+      const deltaText = delta > 0 ? `+${delta}` : (delta < 0 ? `${delta}` : '±0');
+      const livePill = sp.isLive ? `<span class="event-badge join" style="font-size:9.5px;padding:1px 5px">ON AIR</span>` : '';
+      const joinsDrops = (sp.joins || sp.drops)
+        ? ` • +${sp.joins || 0} in / -${sp.drops || 0} out`
+        : '';
+      return `
+        <div class="ov-spin-row${sp.isLive ? ' live' : ''}">
+          <div class="ov-spin-info">
+            <div class="ov-spin-track" title="${escapeHtml(sp.track)}">${escapeHtml(sp.track)}</div>
+            <div class="ov-spin-sub mono">${timeStr} • ${formatDurationNoSeconds(sp.durationSec || 0)}${joinsDrops}</div>
+          </div>
+          <div class="ov-spin-metrics mono">
+            ${livePill}
+            <span style="font-size:11px;color:var(--text-secondary)" title="Human listeners at track start → track end">${sp.startListeners}→${sp.endListeners}</span>
+            <span class="ov-delta-pill ${deltaCls}" title="Net human listener change during this spin">${deltaText}</span>
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  function renderOverviewRotationCommandCenter(rotData) {
+    if (!rotData) return;
+    const k = rotData.kpis || {};
+    const sc = rotData.scorecard || {};
+    const recs = rotData.recommendations || [];
+    const dayparts = rotData.dayparts || [];
+    const is7d = Number(rotData.rangeMinutes || overviewRotationRange) === 10080;
+
+    // Sync scope controls & badges
+    document.querySelectorAll('#overviewRotationScopeTabs .seg-btn').forEach(btn => {
+      btn.classList.toggle('active', Number(btn.getAttribute('data-ov-range')) === (is7d ? 10080 : 1440));
+    });
+    const scopeBadge = document.getElementById('ovRotationScopeBadge');
+    if (scopeBadge) {
+      scopeBadge.textContent = is7d ? '📅 Past 7d Rotation Window' : '⏱️ Past 24h Rotation Window';
+      scopeBadge.className = is7d ? 'time-bound-badge time-7d' : 'time-bound-badge time-24h';
+    }
+    const scScopeBadge = document.getElementById('scorecardScopeBadge');
+    if (scScopeBadge) {
+      scScopeBadge.textContent = is7d ? 'Past 7d' : 'Past 24h';
+      scScopeBadge.className = is7d ? 'time-bound-badge time-7d' : 'time-bound-badge time-24h';
+    }
+    document.querySelectorAll('#scorecardModeTabs .seg-btn').forEach(btn => {
+      btn.classList.toggle('active', btn.getAttribute('data-scorecard-mode') === scorecardGroupMode);
+    });
+
+    const setTxt = (id, v) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = v;
+    };
+    const setHtml = (id, v) => {
+      const el = document.getElementById(id);
+      if (el) el.innerHTML = v;
+    };
+
+    // 1. Decision KPIs
+    const hookPct = Number(k.hookRatePct || 0);
+    setTxt('ovHookRateVal', `${hookPct}%`);
+    setTxt('ovHookDeltaTag', `${k.totalSessions || 0} sessions`);
+    const hookBar = document.getElementById('ovHookRateBar');
+    if (hookBar) {
+      hookBar.style.width = `${Math.max(2, Math.min(100, hookPct))}%`;
+      hookBar.style.background = hookPct >= 65
+        ? 'var(--accent-emerald)'
+        : (hookPct >= 45 ? 'var(--accent-amber)' : 'var(--accent-crimson)');
+    }
+    setHtml('ovHookFooterLeft', `Hooked ≥5m: <strong class="mono">${k.hookedSessions || 0}</strong>`);
+    setHtml('ovHookFooterRight', `Bounced &lt;5m: <strong class="mono">${k.bouncedSessions || 0}</strong>`);
+
+    setTxt('ovStickinessVal', formatDurationNoSeconds(k.medianStaySec || 0));
+    setTxt('ovReturnRateBadge', `${k.returnRatePct || 0}% returning`);
+    setHtml('ovStickinessFooterLeft', `Avg stay: <strong class="mono">${formatDurationNoSeconds(k.avgStaySec || 0)}</strong>`);
+    setHtml('ovStickinessFooterRight', `Humans: <strong class="mono">${k.uniqueListeners || 0}</strong>`);
+
+    const healthScore = Number(k.rotationHealthScore || 0);
+    setTxt('ovRotationHealthVal', `${healthScore}%`);
+    setTxt('ovRotationSpinsBadge', `${k.totalSpins || 0} spins`);
+    const avgDelta = Number(k.avgNetDeltaPerSpin || 0);
+    setTxt('ovRotationDeltaTag', avgDelta > 0 ? `+${avgDelta}/spin` : `${avgDelta}/spin`);
+    setHtml('ovRotationFooterLeft', `Built: <strong class="mono">${k.crowdBuilderSpins || 0}</strong> • Held: <strong class="mono">${k.heldSpins || 0}</strong>`);
+    setHtml('ovRotationFooterRight', `Dropped: <strong class="mono">${k.tuneOutSpins || 0}</strong>`);
+
+    const lever = k.biggestGrowthLever;
+    if (lever) {
+      setTxt('ovGrowthLeverVal', `${lever.emoji || ''} ${lever.label}`);
+      setTxt('ovLeverBadge', lever.hoursLabel || 'Clock Focus');
+      setTxt('ovGrowthLeverSub', lever.reason || '');
+    } else {
+      setTxt('ovGrowthLeverVal', 'Collecting...');
+      setTxt('ovLeverBadge', 'Baseline');
+      setTxt('ovGrowthLeverSub', 'Waiting for daypart listener sessions');
+    }
+
+    // 2. Actionable Rotation Brief
+    const briefEl = document.getElementById('rotationBriefList');
+    if (briefEl) {
+      briefEl.innerHTML = recs.map(r => `
+        <article class="ov-brief-card sev-${escapeHtml(r.severity || 'clock')}">
+          <div class="ov-brief-top">
+            <span class="ov-brief-badge">${escapeHtml(r.badge || '')}</span>
+            ${r.targetNav ? `<button type="button" class="ov-brief-cta" data-nav-jump="${escapeHtml(r.targetNav)}">${escapeHtml(r.ctaLabel || 'Inspect')} →</button>` : ''}
+          </div>
+          <div class="ov-brief-title">${escapeHtml(r.title || '')}</div>
+          <div class="ov-brief-detail">${escapeHtml(r.detail || '')}</div>
+        </article>
+      `).join('');
+
+      briefEl.querySelectorAll('[data-nav-jump]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const target = btn.getAttribute('data-nav-jump');
+          if (target) switchView(target);
+        });
+      });
+    }
+
+    // 3. 2-Column Rotation Scorecard (Songs vs Artists)
+    const isArtists = scorecardGroupMode === 'artists';
+    const promoteItems = isArtists ? (sc.promoteArtists || []) : (sc.promoteSongs || []);
+    const cutItems = isArtists ? (sc.cutArtists || []) : (sc.cutSongs || []);
+
+    const promoteEl = document.getElementById('promoteScorecardList');
+    if (promoteEl) {
+      if (promoteItems.length === 0) {
+        promoteEl.innerHTML = `<div style="color:var(--text-muted);font-size:12px;padding:8px 2px">No crowd-building ${isArtists ? 'artists' : 'songs'} recorded in this window yet.</div>`;
+      } else {
+        promoteEl.innerHTML = promoteItems.map((item, idx) => {
+          const label = isArtists ? item.artist : item.track;
+          const delta = Number(item.totalNetDelta || 0);
+          const deltaCls = delta > 0 ? 'pos' : 'flat';
+          const deltaLabel = delta > 0 ? `+${delta} net` : `${item.holdRatePct}% hold`;
+          const metaSub = isArtists
+            ? `${item.spins} spin${item.spins === 1 ? '' : 's'} across ${item.trackCount} track${item.trackCount === 1 ? '' : 's'} • ${item.holdRatePct}% hold`
+            : `${item.spins} spin${item.spins === 1 ? '' : 's'} • ${item.holdRatePct}% hold • avg ${item.avgStartListeners}→${item.avgEndListeners}`;
+          const burnoutTag = item.burnout ? `<span class="ov-burnout-pill" title="Tight repeat separation (${item.minGapMinutes || '?'}m)">⚠️ Burnout</span>` : '';
+          return `
+            <div class="ov-score-row">
+              <div class="ov-score-main">
+                <span class="ov-score-rank mono">#${idx + 1}</span>
+                <div class="ov-score-info">
+                  <div class="ov-score-name" title="${escapeHtml(label)}">${escapeHtml(label)}</div>
+                  <div class="ov-score-sub mono">${escapeHtml(metaSub)} ${burnoutTag}</div>
+                </div>
+              </div>
+              <div class="ov-score-right">
+                <span class="ov-delta-pill ${deltaCls} mono">${escapeHtml(deltaLabel)}</span>
+              </div>
+            </div>
+          `;
+        }).join('');
+      }
+    }
+
+    const cutEl = document.getElementById('cutScorecardList');
+    if (cutEl) {
+      if (cutItems.length === 0) {
+        cutEl.innerHTML = `<div style="color:var(--text-muted);font-size:12px;padding:8px 2px">No tune-out ${isArtists ? 'artists' : 'songs'} detected in this window — clean rotation!</div>`;
+      } else {
+        cutEl.innerHTML = cutItems.map((item, idx) => {
+          const label = isArtists ? item.artist : item.track;
+          const drops = Number(item.uniqueDrops || 0);
+          const delta = Number(item.totalNetDelta || 0);
+          const rightText = drops > 0
+            ? `-${drops} drop${drops === 1 ? '' : 's'}`
+            : `${delta} net`;
+          const exitPart = !isArtists && item.avgExitSec > 0
+            ? ` • left at ${formatDurationClock(item.avgExitSec)}`
+            : '';
+          const metaSub = isArtists
+            ? `${item.spins} spin${item.spins === 1 ? '' : 's'} • ${item.trackCount} track${item.trackCount === 1 ? '' : 's'} • ${item.holdRatePct}% hold`
+            : `${item.spins} spin${item.spins === 1 ? '' : 's'}${exitPart}${delta < 0 ? ` • net ${delta}` : ''}`;
+          const burnoutTag = item.burnout ? `<span class="ov-burnout-pill" title="Repeated quickly (${item.minGapMinutes || '?'}m gap)">⚠️ Repeat</span>` : '';
+          const ignoreBtn = !isArtists
+            ? `<button type="button" class="btn ov-ignore-track-btn" data-ignore-track="${escapeHtml(item.track)}" style="padding:2px 6px;font-size:10.5px;color:var(--text-muted)" title="Ignore placeholder / non-song title">✕</button>`
+            : '';
+          return `
+            <div class="ov-score-row">
+              <div class="ov-score-main">
+                <span class="ov-score-rank mono">#${idx + 1}</span>
+                <div class="ov-score-info">
+                  <div class="ov-score-name" title="${escapeHtml(label)}">${escapeHtml(label)}</div>
+                  <div class="ov-score-sub mono">${escapeHtml(metaSub)} ${burnoutTag}</div>
+                </div>
+              </div>
+              <div class="ov-score-right">
+                <span class="ov-delta-pill neg mono">${escapeHtml(rightText)}</span>
+                ${ignoreBtn}
+              </div>
+            </div>
+          `;
+        }).join('');
+
+        cutEl.querySelectorAll('.ov-ignore-track-btn').forEach(btn => {
+          btn.addEventListener('click', async () => {
+            const track = btn.getAttribute('data-ignore-track');
+            if (!track) return;
+            btn.disabled = true;
+            try {
+              const res = await fetch('/api/detractor-songs/ignore', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ track, reason: 'Excluded from Overview rotation scorecard' }),
+              });
+              const d = await res.json();
+              if (d.ok) {
+                showToast(`Ignored "${track}" from rotation rankings`);
+                await fetchDashboard();
+              }
+            } catch (err) {
+              console.error('Failed to ignore track:', err);
+              btn.disabled = false;
+            }
+          });
+        });
+      }
+    }
+
+    // 4. Daypart Clock Health Grid
+    const dpEl = document.getElementById('daypartClockGrid');
+    if (dpEl) {
+      const statusLabels = { strong: 'Strong', watch: 'Watch', leak: 'Leaking', quiet: 'Quiet' };
+      dpEl.innerHTML = dayparts.map(dp => {
+        const bestText = dp.topTrack ? dp.topTrack.track : 'No crowd-builder yet';
+        const worstText = dp.worstTrack ? dp.worstTrack.track : 'No drops recorded';
+        const bounceColor = dp.bounceRatePct >= 45
+          ? 'var(--accent-crimson)'
+          : (dp.bounceRatePct >= 28 ? 'var(--accent-amber)' : 'var(--accent-emerald)');
+        return `
+          <article class="ov-daypart-card health-${escapeHtml(dp.healthStatus || 'quiet')}">
+            <div class="ov-dp-head">
+              <div>
+                <div class="ov-dp-title">${escapeHtml(dp.emoji || '')} ${escapeHtml(dp.label)}</div>
+                <div class="ov-dp-hours mono">${escapeHtml(dp.hoursLabel)}</div>
+              </div>
+              <span class="ov-dp-status ${escapeHtml(dp.healthStatus || 'quiet')}">${statusLabels[dp.healthStatus] || 'Quiet'}</span>
+            </div>
+            <div class="ov-dp-stats mono">
+              <div>
+                <div class="ov-dp-stat-label">Avg Live</div>
+                <div class="ov-dp-stat-val">${dp.avgListeners ?? 0}</div>
+              </div>
+              <div>
+                <div class="ov-dp-stat-label">Bounce</div>
+                <div class="ov-dp-stat-val" style="color:${bounceColor}">${dp.bounceRatePct ?? 0}%</div>
+              </div>
+              <div>
+                <div class="ov-dp-stat-label">Avg Stay</div>
+                <div class="ov-dp-stat-val">${formatDurationNoSeconds(dp.avgStaySec || 0)}</div>
+              </div>
+            </div>
+            <div class="ov-dp-tracks">
+              <div class="ov-dp-track-line" title="Best track in ${escapeHtml(dp.label)}: ${escapeHtml(bestText)}">
+                <span>🟢</span>
+                <span class="ov-dp-track-name">${escapeHtml(bestText)}</span>
+              </div>
+              <div class="ov-dp-track-line" title="Worst drop-off in ${escapeHtml(dp.label)}: ${escapeHtml(worstText)}">
+                <span>🔴</span>
+                <span class="ov-dp-track-name" style="color:var(--text-secondary)">${escapeHtml(worstText)}</span>
+              </div>
+            </div>
+          </article>
+        `;
+      }).join('');
+    }
+
+    // 5. Recent Spins Impact Feed
+    renderRecentSpinsFeed(rotData.recentSpins || []);
+  }
+
+  async function fetchOverviewRotation() {
+    try {
+      const res = await fetch(`/api/overview/rotation?range=${overviewRotationRange}`);
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data.ok && data.overviewRotation) {
+        if (dashboardState) {
+          dashboardState.overviewRotation = data.overviewRotation;
+        }
+        renderOverviewRotationCommandCenter(data.overviewRotation);
+      }
+    } catch (err) {
+      console.error('Error fetching overview rotation intelligence:', err);
+    }
+  }
+
   // Render Detractor Songs (Tune-Outs & Drop-Off Analytics)
   function renderDetractorSongs(songsData, summaryData) {
     const listEl = document.getElementById('detractorSongsList');
@@ -2700,9 +3003,22 @@
   }
 
   function renderRetentionAndEvents(buckets, recentEvents) {
+    const spinsEl = document.getElementById('recentSpinsFeed');
     const retEl = document.getElementById('retentionBucketList');
     const evEl = document.getElementById('eventFeedContainer');
     if (!retEl || !evEl) return;
+
+    if (rightMidTabMode === 'spins') {
+      if (spinsEl) spinsEl.style.display = 'flex';
+      retEl.style.display = 'none';
+      evEl.style.display = 'none';
+      if (dashboardState?.overviewRotation?.recentSpins) {
+        renderRecentSpinsFeed(dashboardState.overviewRotation.recentSpins);
+      }
+      return;
+    }
+
+    if (spinsEl) spinsEl.style.display = 'none';
 
     if (rightMidTabMode === 'retention') {
       retEl.style.display = 'flex';
@@ -3167,6 +3483,9 @@
             minute: '2-digit',
             second: '2-digit',
           });
+          const spinDelta = Number(closestTr.net_delta || 0);
+          const deltaColor = spinDelta > 0 ? 'hsl(152,82%,64%)' : (spinDelta < 0 ? 'hsl(355,88%,68%)' : 'hsl(196,88%,68%)');
+          const deltaLabel = spinDelta > 0 ? `+${spinDelta} gained` : (spinDelta < 0 ? `${spinDelta} lost` : '±0 held');
           trackSectionHtml = `
             <div style="margin-top:8px;padding:6px 9px;background:hsla(280,75%,45%,0.2);border:1px solid hsla(280,85%,65%,0.45);border-radius:6px">
               <div style="font-size:10px;font-weight:700;color:hsl(280,95%,85%);text-transform:uppercase;letter-spacing:0.06em;display:flex;align-items:center;justify-content:space-between;gap:6px">
@@ -3177,7 +3496,7 @@
                 🎵 ${escapeHtml(closestTr.track)}
               </div>
               <div style="font-size:11px;color:hsl(280,80%,85%);margin-top:2px;font-family:'JetBrains Mono',monospace">
-                Concurrence at transition: <strong>${closestTr.curveCount}</strong> listeners
+                Start: <strong>${closestTr.curveCount}</strong> • Spin impact: <strong style="color:${deltaColor}">${deltaLabel}</strong>
               </div>
             </div>
           `;
@@ -4352,10 +4671,26 @@
       histCanvas.addEventListener('touchend', handleHistLeave);
     }
 
-    // Retention vs Event Feed Tabs
+    // Recent Spins vs Stay Cohorts vs Join/Leave Log Tabs
+    document.getElementById('tabSpinsBtn')?.addEventListener('click', e => {
+      rightMidTabMode = 'spins';
+      e.currentTarget.classList.add('active');
+      document.getElementById('tabRetentionBtn')?.classList.remove('active');
+      document.getElementById('tabEventFeedBtn')?.classList.remove('active');
+      document.getElementById('rightMidPanelTitle').textContent = 'Recent Spins Impact Ledger';
+      document.getElementById('rightMidPanelSub').textContent = 'Latest tracks played with start → end listener impact';
+      const retBadge = document.getElementById('retentionTimeScopeBadge');
+      if (retBadge) {
+        retBadge.className = overviewRotationRange === 10080 ? 'time-bound-badge time-7d' : 'time-bound-badge time-24h';
+        retBadge.textContent = 'Spin Delta';
+      }
+      const b = getActiveBreakdowns() || dashboardState?.breakdowns;
+      if (b && dashboardState) renderRetentionAndEvents(b.durationBuckets, dashboardState.recentEvents);
+    });
     document.getElementById('tabRetentionBtn')?.addEventListener('click', e => {
       rightMidTabMode = 'retention';
       e.currentTarget.classList.add('active');
+      document.getElementById('tabSpinsBtn')?.classList.remove('active');
       document.getElementById('tabEventFeedBtn')?.classList.remove('active');
       document.getElementById('rightMidPanelTitle').textContent = 'Listener Retention & Tune-In Duration';
       document.getElementById('rightMidPanelSub').textContent = 'Distribution of active listener loyalty cohorts';
@@ -4366,6 +4701,7 @@
     document.getElementById('tabEventFeedBtn')?.addEventListener('click', e => {
       rightMidTabMode = 'events';
       e.currentTarget.classList.add('active');
+      document.getElementById('tabSpinsBtn')?.classList.remove('active');
       document.getElementById('tabRetentionBtn')?.classList.remove('active');
       document.getElementById('rightMidPanelTitle').textContent = 'Real-Time Join / Leave Activity Log';
       document.getElementById('rightMidPanelSub').textContent = 'Audit trail of listener connections and disconnections (Last 24h)';
@@ -5045,6 +5381,31 @@
       }
     });
 
+    document.querySelectorAll('#overviewRotationScopeTabs .seg-btn').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const nextRange = Number(btn.getAttribute('data-ov-range')) === 10080 ? 10080 : 1440;
+        overviewRotationRange = nextRange;
+        localStorage.setItem('ozonecast_ov_rot_range', String(overviewRotationRange));
+        document.querySelectorAll('#overviewRotationScopeTabs .seg-btn').forEach(b => {
+          b.classList.toggle('active', b === btn);
+        });
+        await fetchOverviewRotation();
+      });
+    });
+
+    document.querySelectorAll('#scorecardModeTabs .seg-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        scorecardGroupMode = btn.getAttribute('data-scorecard-mode') === 'artists' ? 'artists' : 'songs';
+        localStorage.setItem('ozonecast_scorecard_mode', scorecardGroupMode);
+        document.querySelectorAll('#scorecardModeTabs .seg-btn').forEach(b => {
+          b.classList.toggle('active', b === btn);
+        });
+        if (dashboardState?.overviewRotation) {
+          renderOverviewRotationCommandCenter(dashboardState.overviewRotation);
+        }
+      });
+    });
+
     window.addEventListener('resize', () => {
       if (dashboardState) {
         renderHistoryChart(dashboardState.history, dashboardState.trackChanges);
@@ -5056,7 +5417,7 @@
   const VIEW_META = {
     overview: {
       title: 'Overview',
-      subtitle: 'Real-time KPIs, historical listener trends, and live connection activity',
+      subtitle: 'Program Director rotation scorecard, actionable clock recommendations & spin impact',
     },
     listeners: {
       title: 'Listeners',
