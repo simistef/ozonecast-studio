@@ -743,59 +743,190 @@
       </section>
       </div>
 
-      <!-- VIEW 3: Origin -->
+      <!-- VIEW 3: Origin — Geo-Targeted Rotation & Market Programming Hub -->
       <div class="nav-view" data-view="origin">
-    <!-- Row 1: Interactive World Geolocation Map + Country / City Breakdown -->
-    <section class="row-split">
-      <div class="panel">
-        <div class="panel-header">
-          <div class="panel-title-group">
-            <h2>
-              <span>Live Listener Geolocation Map</span>
-              <span id="mapTimeScopeBadge" class="time-bound-badge live">Live Now</span>
-            </h2>
-            <div class="panel-subtitle" id="mapSubtitle">Real-time MaxMind GeoIP coordinate clustering across active connections</div>
+        <!-- Geo-Rotation Scope Bar -->
+        <div class="ov-command-bar">
+          <div class="ov-command-bar-left">
+            <span id="originRotationScopeBadge" class="time-bound-badge time-7d">📅 Past 7d Geo Window</span>
+            <span class="ov-command-note">Human listeners only • Tagged IPs merged • Station clock hours</span>
           </div>
-          <div class="segmented-tabs" role="tablist" aria-label="Map region focus">
-            <button class="seg-btn active" data-map-view="europe" id="mapViewEuropeBtn">Europe Focus</button>
-            <button class="seg-btn" data-map-view="romania" id="mapViewRomaniaBtn">Romania</button>
-            <button class="seg-btn" data-map-view="world" id="mapViewWorldBtn">World View</button>
-          </div>
-        </div>
-        <div class="panel-body">
-          <div class="map-viewport">
-            <svg id="worldMapSvg" class="world-map-svg" preserveAspectRatio="xMidYMid meet"></svg>
-            <div id="mapTooltip" class="map-tooltip hidden"></div>
-            <div class="map-legend">
-              <span style="display:inline-flex;align-items:center;gap:4px"><strong style="color:var(--accent-amber)">👤</strong> Human Listener</span>
-              <span style="display:inline-flex;align-items:center;gap:4px;margin-left:10px"><strong style="color:var(--accent-crimson)">🤖</strong> Bot / Ripper</span>
-              <span style="color:var(--text-muted);margin-left:14px;font-size:11px">(scroll to zoom, drag to pan, click pin to inspect IP)</span>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <div class="segmented-tabs" id="originRotationScopeTabs" role="tablist" aria-label="Geo rotation intelligence window">
+              <button type="button" class="seg-btn" data-org-range="1440">Past 24h</button>
+              <button type="button" class="seg-btn active" data-org-range="10080">Past 7d</button>
+              <button type="button" class="seg-btn" data-org-range="0">All-Time</button>
             </div>
           </div>
         </div>
-      </div>
 
-      <div class="panel">
-        <div class="panel-header">
-          <div class="panel-title-group">
-            <h2>
-              <span>Geographic Distribution</span>
-              <span id="geoTimeScopeBadge" class="time-bound-badge live">Live Active</span>
-            </h2>
-            <div class="panel-subtitle" id="geoSubtitle">Listener share &amp; average session time by location (Live active connections)</div>
+        <!-- 4 Geo-Rotation Decision KPI Cards -->
+        <section id="originDecisionKpiGrid" class="kpi-grid ov-decision-kpi-grid" aria-label="Geographic rotation decision metrics">
+          <article class="kpi-card ov-kpi-card" title="Home market vs. International share of Total Listening Hours (TLH)">
+            <div class="kpi-header">
+              <span>🏠 HOME VS. INTL TLH</span>
+              <span id="orgHomeIntlBadge" class="kpi-subtag cyan">0 countries</span>
+            </div>
+            <div class="kpi-value-row">
+              <div id="orgHomeIntlVal" class="kpi-number mono">0% / 0%</div>
+              <div id="orgHomeIntlDeltaTag" class="kpi-subtag">0h TLH</div>
+            </div>
+            <div>
+              <div class="capacity-meter">
+                <div id="orgHomeIntlBar" class="capacity-fill" style="width: 0%"></div>
+              </div>
+              <div class="kpi-footer" style="margin-top:6px">
+                <span id="orgHomeFooterLeft">Home: <strong class="mono">0h</strong></span>
+                <span id="orgHomeFooterRight">Intl: <strong class="mono">0h</strong></span>
+              </div>
+            </div>
+          </article>
+
+          <article class="kpi-card ov-kpi-card" title="Market with the strongest combination of ≥5m hook rate and average listening stay">
+            <div class="kpi-header">
+              <span>💎 STICKIEST MARKET</span>
+              <span id="orgStickiestBadge" class="kpi-subtag emerald">0% hooked</span>
+            </div>
+            <div class="kpi-value-row">
+              <div id="orgStickiestVal" class="kpi-number org-kpi-market-val">--</div>
+            </div>
+            <div class="kpi-footer">
+              <span id="orgStickiestFooterLeft">Avg stay: <strong class="mono">0m</strong></span>
+              <span id="orgStickiestFooterRight">Peak: <strong class="mono">--</strong></span>
+            </div>
+          </article>
+
+          <article class="kpi-card ov-kpi-card" data-nav-jump="detractors" title="Market with the highest <5m bounce rate — click to review Top &amp; Flop tracks">
+            <div class="kpi-header">
+              <span>⚠️ HIGHEST-BOUNCE MARKET</span>
+              <span id="orgBounceMarketBadge" class="kpi-subtag warning">0% bounce</span>
+            </div>
+            <div class="kpi-value-row">
+              <div id="orgBounceMarketVal" class="kpi-number org-kpi-market-val">--</div>
+            </div>
+            <div class="kpi-footer">
+              <span id="orgBounceMarketFooter" style="white-space:normal;line-height:1.35">No high-bounce market detected</span>
+            </div>
+          </article>
+
+          <article class="kpi-card ov-kpi-card" data-nav-jump="schedule" title="Market anchoring Late Night (23:00–06:00) station clock — click to inspect Time Slots">
+            <div class="kpi-header">
+              <span>🌙 OFF-PEAK ANCHOR</span>
+              <span id="orgOffPeakBadge" class="kpi-subtag cyan">23:00–06:00</span>
+            </div>
+            <div class="kpi-value-row">
+              <div id="orgOffPeakVal" class="kpi-number org-kpi-market-val">--</div>
+            </div>
+            <div class="kpi-footer">
+              <span id="orgOffPeakFooter" style="white-space:normal;line-height:1.35">Collecting overnight timezone baseline...</span>
+            </div>
+          </article>
+        </section>
+
+        <!-- Actionable Geo-Rotation Brief -->
+        <section class="panel" id="originBriefPanel" aria-label="Actionable geo-rotation recommendations">
+          <div class="panel-header">
+            <div class="panel-title-group">
+              <h2>
+                <span>Actionable Geo-Rotation Brief</span>
+                <span class="time-bound-badge alltime">Market Programming</span>
+              </h2>
+              <div class="panel-subtitle">Dynamic retention gaps, timezone shift opportunities &amp; high-hook markets computed from live session history</div>
+            </div>
           </div>
-          <div class="segmented-tabs" role="tablist">
-            <button class="seg-btn active" id="geoTabCountriesBtn">Countries</button>
-            <button class="seg-btn" id="geoTabCitiesBtn">Cities</button>
+          <div class="panel-body">
+            <div id="originBriefList" class="ov-brief-list"></div>
           </div>
-        </div>
-        <div class="panel-body">
-          <div id="geoBreakdownList" class="dist-list"></div>
-        </div>
-      </div>
-    </section>
+        </section>
 
+        <!-- Broadcast Clocks by Region (Who's Listening When) -->
+        <section class="panel" id="originClockRegionPanel" aria-label="Broadcast clocks by geographic region">
+          <div class="panel-header">
+            <div class="panel-title-group">
+              <h2>
+                <span>Broadcast Clocks by Region</span>
+                <span class="time-bound-badge time-7d">Who's Listening When</span>
+              </h2>
+              <div class="panel-subtitle">Home vs. International listening share inside each station broadcast clock — tailor local vs. global energy by hour</div>
+            </div>
+            <button type="button" class="btn" data-nav-jump="schedule" style="padding:5px 10px;font-size:11.5px">Hourly Time Slots →</button>
+          </div>
+          <div class="panel-body">
+            <div id="originClockRegionGrid" class="org-clock-grid"></div>
+          </div>
+        </section>
 
+        <!-- Interactive World Geolocation Map + Country / City Breakdown -->
+        <section class="row-split">
+          <div class="panel">
+            <div class="panel-header">
+              <div class="panel-title-group">
+                <h2>
+                  <span>Live Listener Geolocation Map</span>
+                  <span id="mapTimeScopeBadge" class="time-bound-badge live">Live Now</span>
+                </h2>
+                <div class="panel-subtitle" id="mapSubtitle">Real-time MaxMind GeoIP coordinate clustering across active connections</div>
+              </div>
+              <div class="segmented-tabs" role="tablist" aria-label="Map region focus">
+                <button class="seg-btn active" data-map-view="europe" id="mapViewEuropeBtn">Europe Focus</button>
+                <button class="seg-btn" data-map-view="romania" id="mapViewRomaniaBtn">Romania</button>
+                <button class="seg-btn" data-map-view="world" id="mapViewWorldBtn">World View</button>
+              </div>
+            </div>
+            <div class="panel-body">
+              <div class="map-viewport">
+                <svg id="worldMapSvg" class="world-map-svg" preserveAspectRatio="xMidYMid meet"></svg>
+                <div id="mapTooltip" class="map-tooltip hidden"></div>
+                <div class="map-legend">
+                  <span style="display:inline-flex;align-items:center;gap:4px"><strong style="color:var(--accent-amber)">👤</strong> Human Listener</span>
+                  <span style="display:inline-flex;align-items:center;gap:4px;margin-left:10px"><strong style="color:var(--accent-crimson)">🤖</strong> Bot / Ripper</span>
+                  <span style="color:var(--text-muted);margin-left:14px;font-size:11px">(scroll to zoom, drag to pan, click pin to inspect IP)</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <div class="panel-title-group">
+                <h2>
+                  <span>Geographic Distribution</span>
+                  <span id="geoTimeScopeBadge" class="time-bound-badge live">Live Active</span>
+                </h2>
+                <div class="panel-subtitle" id="geoSubtitle">Listener share &amp; average session time by location (Live active connections)</div>
+              </div>
+              <div class="segmented-tabs" role="tablist">
+                <button class="seg-btn active" id="geoTabCountriesBtn">Countries</button>
+                <button class="seg-btn" id="geoTabCitiesBtn">Cities</button>
+              </div>
+            </div>
+            <div class="panel-body">
+              <div id="geoBreakdownList" class="dist-list"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Market Rotation Scorecard (Countries / Cities Matrix) -->
+        <section class="panel" id="originMarketMatrixPanel" aria-label="Market rotation scorecard">
+          <div class="panel-header">
+            <div class="panel-title-group">
+              <h2>
+                <span>Market Rotation Scorecard</span>
+                <span id="originMatrixScopeBadge" class="time-bound-badge time-7d">Past 7d</span>
+              </h2>
+              <div class="panel-subtitle">Per-market listening hours, hook vs. bounce %, 24h station-clock curve, top device &amp; primary exit track</div>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <div class="segmented-tabs" id="originMatrixModeTabs" role="tablist" aria-label="Market scorecard level">
+                <button type="button" class="seg-btn active" data-org-matrix="countries">Countries</button>
+                <button type="button" class="seg-btn" data-org-matrix="cities">Cities</button>
+              </div>
+            </div>
+          </div>
+          <div class="panel-body">
+            <div id="originMarketMatrixList" class="org-market-grid"></div>
+          </div>
+        </section>
       </div>
 
       <!-- VIEW 4: Time Slots -->

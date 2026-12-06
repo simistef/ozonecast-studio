@@ -4833,6 +4833,582 @@ function getOverviewRotationIntelligence(rangeMinutes = 1440, sourceMode = 'live
   }
 }
 
+/**
+ * Computes Geo-Targeted Rotation & Market Intelligence for the Origin page:
+ * - Home vs. International TLH, hook rate & bounce comparison
+ * - Which geographic markets dominate each station broadcast clock (Morning, Midday, Evening, Late Night)
+ * - Per-country and per-city engagement scorecards (TLH, hook rate, bounce %, avg stay, returning %,
+ *   24h station-clock activity profile, preferred 3h window, top device category, and top drop-off track)
+ * - Dynamic actionable Geo-Rotation recommendations for tuning station clocks & language/energy mix
+ */
+function getOriginRotationIntelligence(rangeMinutes = 10080, sourceMode = 'live') {
+  const safeRange = rangeMinutes === 1440 ? 1440 : (rangeMinutes === 0 ? 0 : 10080);
+  const mode = sourceMode === 'imported' ? 'live' : (sourceMode || 'live');
+  const now = Date.now();
+  const since = safeRange > 0 ? now - safeRange * 60 * 1000 : 0;
+
+  const DAYPART_DEFS = [
+    { key: 'morning', label: 'Morning Drive', shortLabel: 'Morning', emoji: '🌅', hoursLabel: '06:00–11:00' },
+    { key: 'midday', label: 'Midday / Work', shortLabel: 'Midday', emoji: '☀️', hoursLabel: '11:00–17:00' },
+    { key: 'evening', label: 'Evening Prime', shortLabel: 'Evening', emoji: '🌆', hoursLabel: '17:00–23:00' },
+    { key: 'lateNight', label: 'Late Night', shortLabel: 'Late Night', emoji: '🌙', hoursLabel: '23:00–06:00' },
+  ];
+
+  const getDaypartKey = (hour) => {
+    if (hour >= 6 && hour < 11) return 'morning';
+    if (hour >= 11 && hour < 17) return 'midday';
+    if (hour >= 17 && hour < 23) return 'evening';
+    return 'lateNight';
+  };
+
+  const formatHour = (h) => `${String(((h % 24) + 24) % 24).padStart(2, '0')}:00`;
+
+  const formatStayBrief = (sec) => {
+    const s = Math.max(0, Math.round(Number(sec) || 0));
+    if (s < 60) return `${s}s`;
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    if (h > 0) return m > 0 ? `${h}h ${m}m` : `${h}h`;
+    return `${m}m`;
+  };
+
+  const decodeTrack = (raw) => {
+    if (!raw) return '';
+    return String(raw)
+      .replace(/&amp;/gi, '&')
+      .replace(/&#0*39;|&apos;/gi, "'")
+      .replace(/&quot;/gi, '"')
+      .trim();
+  };
+
+  const computePreferredWindow = (hourlyArr) => {
+    let bestStart = 0;
+    let bestSum = -1;
+    for (let h = 0; h < 24; h++) {
+      const sum3 = hourlyArr[h] + hourlyArr[(h + 1) % 24] + hourlyArr[(h + 2) % 24];
+      if (sum3 > bestSum) {
+        bestSum = sum3;
+        bestStart = h;
+      }
+    }
+    let peakHour = 0;
+    let peakVal = -1;
+    for (let h = 0; h < 24; h++) {
+      if (hourlyArr[h] > peakVal) {
+        peakVal = hourlyArr[h];
+        peakHour = h;
+      }
+    }
+    return {
+      peakHour,
+      peakHourLabel: formatHour(peakHour),
+      preferredWindow: `${formatHour(bestStart)}–${formatHour(bestStart + 3)}`,
+    };
+  };
+
+  const emptyResult = {
+    rangeMinutes: safeRange,
+    sourceMode: mode,
+    kpis: {
+      homeCountryCode: 'RO',
+      homeCountryName: 'Romania',
+      homeTlhHours: 0,
+      homeSharePct: 0,
+      homeBouncePct: 0,
+      homeAvgStaySec: 0,
+      intlTlhHours: 0,
+      intlSharePct: 0,
+      intlCountryCount: 0,
+      intlBouncePct: 0,
+      intlAvgStaySec: 0,
+      totalTlhHours: 0,
+      totalCountries: 0,
+      totalCities: 0,
+      totalHumanListeners: 0,
+      stickiestMarket: null,
+      highestBounceMarket: null,
+      offPeakAnchor: null,
+    },
+    recommendations: [],
+    clockByRegion: DAYPART_DEFS.map(d => ({
+      ...d,
+      totalHours: 0,
+      homeSharePct: 0,
+      intlSharePct: 0,
+      topMarkets: [],
+    })),
+    markets: [],
+    cities: [],
+  };
+
+  try {
+    const ignoredSet = new Set(BUILTIN_IGNORED_TRACKS.map(t => t.toLowerCase().trim()));
+    try {
+      const customIgnored = db.prepare('SELECT track FROM ignored_detractor_tracks').all();
+      for (const r of customIgnored) {
+        if (r.track) ignoredSet.add(decodeTrack(r.track).toLowerCase());
+      }
+    } catch (_) {}
+
+    const isValidTrack = (raw) => {
+      const clean = decodeTrack(raw);
+      if (!clean || clean.length < 3) return false;
+      const low = clean.toLowerCase();
+      return !low.startsWith('/') && !ignoredSet.has(low);
+    };
+
+    const sessions = db.prepare(`
+      SELECT
+        ${LISTENER_IDENTITY_SQL} as identity_key,
+        ls.ip,
+        ls.country_code,
+        ls.country_name,
+        ls.city,
+        ls.category,
+        ls.player,
+        ls.first_seen,
+        ls.last_seen,
+        ls.duration_seconds,
+        ls.is_active,
+        ls.last_track
+      FROM listener_sessions ls
+      LEFT JOIN ip_aliases ia ON ls.ip = ia.ip
+      WHERE ls.source_mode = ?
+        AND (? = 0 OR ls.last_seen >= ?)
+        AND ls.ip NOT IN (${ADMIN_IP_SUBQUERY})
+        AND ls.category != 'Bot / Ripper'
+        AND ls.ip NOT IN (SELECT ip FROM bot_ips)
+        AND LOWER(ls.user_agent) NOT LIKE '%bot%'
+        AND LOWER(ls.user_agent) NOT LIKE '%onlineradiobox%'
+        AND LOWER(ls.user_agent) NOT LIKE '%crawler%'
+        AND LOWER(ls.user_agent) NOT LIKE '%spider%'
+        AND LOWER(ls.user_agent) NOT LIKE '%streamripper%'
+        AND ls.duration_seconds >= 15
+    `).all(mode, since, since);
+
+    if (!sessions || sessions.length === 0) {
+      return emptyResult;
+    }
+
+    const createGeoBucket = (base) => ({
+      ...base,
+      identities: new Map(), // identity_key -> session count
+      sessions: 0,
+      hookedSessions: 0,
+      bouncedSessions: 0,
+      totalSec: 0,
+      durations: [],
+      hourlyMinutes: new Array(24).fill(0),
+      daypartMinutes: { morning: 0, midday: 0, evening: 0, lateNight: 0 },
+      categories: new Map(),
+      dropTracks: new Map(), // normTrack -> { track, identities: Set }
+    });
+
+    const countryMap = new Map();
+    const cityMap = new Map();
+    const allIdentities = new Set();
+    let totalStationSec = 0;
+
+    // Daypart -> countryCode -> minutes
+    const daypartCountryMinutes = {
+      morning: new Map(),
+      midday: new Map(),
+      evening: new Map(),
+      lateNight: new Map(),
+    };
+
+    for (const s of sessions) {
+      const cc = (s.country_code || 'UN').trim().toUpperCase() || 'UN';
+      const cn = (s.country_name || cc).trim() || cc;
+      const rawCity = (s.city || '').trim();
+      const hasGoodCity = Boolean(
+        rawCity &&
+        rawCity !== cn &&
+        rawCity !== 'Unknown' &&
+        rawCity !== 'Unknown City' &&
+        !rawCity.startsWith('Unresolved')
+      );
+      const durSec = Math.max(15, Number(s.duration_seconds) || 0);
+      totalStationSec += durSec;
+      allIdentities.add(s.identity_key);
+
+      if (!countryMap.has(cc)) {
+        countryMap.set(cc, createGeoBucket({ countryCode: cc, countryName: cn }));
+      }
+      const cBucket = countryMap.get(cc);
+
+      const cityKey = hasGoodCity ? `${rawCity.toLowerCase()}::${cc}` : null;
+      let cityBucket = null;
+      if (cityKey) {
+        if (!cityMap.has(cityKey)) {
+          cityMap.set(cityKey, createGeoBucket({ city: rawCity, countryCode: cc, countryName: cn }));
+        }
+        cityBucket = cityMap.get(cityKey);
+      }
+
+      const targets = cityBucket ? [cBucket, cityBucket] : [cBucket];
+      const sEnd = Number(s.last_seen) || now;
+      const sFirstRaw = Number(s.first_seen) || (sEnd - durSec * 1000);
+      const sStart = sFirstRaw > 0 && sFirstRaw <= sEnd ? sFirstRaw : Math.max(0, sEnd - durSec * 1000);
+      const effectiveEnd = Math.max(sStart + 1000, sEnd);
+      const spanMs = Math.max(1000, effectiveEnd - sStart);
+      const effectiveSpanMs = Math.min(spanMs, 48 * 3600 * 1000);
+      const effectiveStart = effectiveEnd - effectiveSpanMs;
+      const scale = (durSec / 60) / (effectiveSpanMs / 60000);
+
+      const cat = (s.category || 'Client').trim() || 'Client';
+      const dropClean = Number(s.is_active) === 0 && isValidTrack(s.last_track) ? decodeTrack(s.last_track) : '';
+
+      for (const b of targets) {
+        b.sessions++;
+        b.totalSec += durSec;
+        b.durations.push(durSec);
+        if (durSec >= 300) b.hookedSessions++;
+        else b.bouncedSessions++;
+        b.identities.set(s.identity_key, (b.identities.get(s.identity_key) || 0) + 1);
+        b.categories.set(cat, (b.categories.get(cat) || 0) + 1);
+        if (dropClean) {
+          const normT = dropClean.toLowerCase();
+          if (!b.dropTracks.has(normT)) {
+            b.dropTracks.set(normT, { track: dropClean, identities: new Set() });
+          }
+          b.dropTracks.get(normT).identities.add(s.identity_key);
+        }
+      }
+
+      // Walk station clock hours to distribute listening minutes accurately
+      let cursor = effectiveStart;
+      let guard = 0;
+      while (cursor < effectiveEnd && guard < 60) {
+        guard++;
+        const d = new Date(cursor);
+        const nextHourBoundary = new Date(
+          d.getFullYear(),
+          d.getMonth(),
+          d.getDate(),
+          d.getHours() + 1,
+          0,
+          0,
+          0
+        ).getTime();
+        const sliceEnd = Math.min(effectiveEnd, Math.max(cursor + 1000, nextHourBoundary));
+        const sliceMins = ((sliceEnd - cursor) / 60000) * scale;
+        const h = d.getHours();
+        const dpKey = getDaypartKey(h);
+
+        cBucket.hourlyMinutes[h] += sliceMins;
+        cBucket.daypartMinutes[dpKey] += sliceMins;
+        if (cityBucket) {
+          cityBucket.hourlyMinutes[h] += sliceMins;
+          cityBucket.daypartMinutes[dpKey] += sliceMins;
+        }
+
+        const dpCMap = daypartCountryMinutes[dpKey];
+        dpCMap.set(cc, (dpCMap.get(cc) || 0) + sliceMins);
+
+        cursor = sliceEnd;
+      }
+    }
+
+    // Determine Home Market (prefer RO when present, otherwise #1 country by TLH)
+    const sortedCountryBuckets = Array.from(countryMap.values()).sort((a, b) => b.totalSec - a.totalSec || b.sessions - a.sessions);
+    const homeBucket = countryMap.has('RO') ? countryMap.get('RO') : sortedCountryBuckets[0];
+    const homeCC = homeBucket?.countryCode || 'RO';
+    const homeCN = homeBucket?.countryName || 'Romania';
+
+    const finalizeGeoEntry = (b, isCity = false) => {
+      const uniqueListeners = b.identities.size;
+      let returningCount = 0;
+      for (const cnt of b.identities.values()) {
+        if (cnt >= 2) returningCount++;
+      }
+      const returnRatePct = uniqueListeners > 0 ? Math.round((returningCount / uniqueListeners) * 100) : 0;
+      const hookRatePct = b.sessions > 0 ? Math.round((b.hookedSessions / b.sessions) * 100) : 0;
+      const bounceRatePct = b.sessions > 0 ? Math.round((b.bouncedSessions / b.sessions) * 100) : 0;
+      const avgStaySec = b.sessions > 0 ? Math.round(b.totalSec / b.sessions) : 0;
+      const sortedDur = [...b.durations].sort((a, b2) => a - b2);
+      const medianStaySec = sortedDur.length > 0 ? sortedDur[Math.floor(sortedDur.length / 2)] : 0;
+      const tlhHours = Number((b.totalSec / 3600).toFixed(1));
+      const tlhSharePct = totalStationSec > 0 ? Number(((b.totalSec / totalStationSec) * 100).toFixed(1)) : 0;
+
+      const win = computePreferredWindow(b.hourlyMinutes);
+      const primaryDp = DAYPART_DEFS.reduce(
+        (best, d) => (b.daypartMinutes[d.key] > b.daypartMinutes[best.key] ? d : best),
+        DAYPART_DEFS[0]
+      );
+      const totalMins = b.hourlyMinutes.reduce((x, y) => x + y, 0) || 1;
+      const lateNightPct = Math.round((b.daypartMinutes.lateNight / totalMins) * 100);
+
+      let topDeviceCategory = 'Web Browser';
+      let topCatCount = -1;
+      for (const [cat, cnt] of b.categories.entries()) {
+        if (cnt > topCatCount) {
+          topCatCount = cnt;
+          topDeviceCategory = cat;
+        }
+      }
+
+      const sortedDrops = Array.from(b.dropTracks.values())
+        .map(d => ({ track: d.track, drops: d.identities.size }))
+        .sort((a, b2) => b2.drops - a.drops);
+      const topDropTrack = sortedDrops[0] || null;
+
+      // Classify market health & programming role
+      let marketTag = { label: '📻 Steady Market', tone: 'cyan' };
+      if (bounceRatePct >= 45 && b.sessions >= 3) {
+        marketTag = { label: '⚠️ High Bounce', tone: 'crimson' };
+      } else if (tlhSharePct >= 15 && hookRatePct >= 60) {
+        marketTag = { label: '🔥 Power Market', tone: 'amber' };
+      } else if (lateNightPct >= 38 && b.totalSec >= 1800) {
+        marketTag = { label: '🌙 Late-Night Anchor', tone: 'indigo' };
+      } else if (hookRatePct >= 70 && avgStaySec >= 1200) {
+        marketTag = { label: '🌱 High-Hook Gem', tone: 'emerald' };
+      }
+
+      return {
+        ...(isCity ? { city: b.city } : {}),
+        countryCode: b.countryCode,
+        countryName: b.countryName,
+        isHome: b.countryCode === homeCC,
+        uniqueListeners,
+        sessions: b.sessions,
+        tlhHours,
+        tlhSharePct,
+        hookRatePct,
+        bounceRatePct,
+        avgStaySec,
+        medianStaySec,
+        returnRatePct,
+        hourlyMinutes: b.hourlyMinutes.map(m => Number(m.toFixed(1))),
+        preferredWindow: win.preferredWindow,
+        peakHourLabel: win.peakHourLabel,
+        primaryDaypart: primaryDp.label,
+        primaryDaypartEmoji: primaryDp.emoji,
+        lateNightPct,
+        lateNightHours: Number((b.daypartMinutes.lateNight / 60).toFixed(1)),
+        topDeviceCategory,
+        topDropTrack,
+        marketTag,
+      };
+    };
+
+    const markets = sortedCountryBuckets.map(b => finalizeGeoEntry(b, false));
+    const cities = Array.from(cityMap.values())
+      .sort((a, b) => b.totalSec - a.totalSec || b.sessions - a.sessions)
+      .slice(0, 12)
+      .map(b => finalizeGeoEntry(b, true));
+
+    // Home vs International aggregate KPIs
+    let homeSec = 0;
+    let homeSessions = 0;
+    let homeBounces = 0;
+    let intlSec = 0;
+    let intlSessions = 0;
+    let intlBounces = 0;
+    let intlCountryCount = 0;
+
+    for (const b of sortedCountryBuckets) {
+      if (b.countryCode === homeCC) {
+        homeSec += b.totalSec;
+        homeSessions += b.sessions;
+        homeBounces += b.bouncedSessions;
+      } else {
+        intlSec += b.totalSec;
+        intlSessions += b.sessions;
+        intlBounces += b.bouncedSessions;
+        intlCountryCount++;
+      }
+    }
+
+    const totalTlhHours = Number((totalStationSec / 3600).toFixed(1));
+    const homeTlhHours = Number((homeSec / 3600).toFixed(1));
+    const intlTlhHours = Number((intlSec / 3600).toFixed(1));
+    const homeSharePct = totalStationSec > 0 ? Math.round((homeSec / totalStationSec) * 100) : 0;
+    const intlSharePct = Math.max(0, 100 - homeSharePct);
+    const homeBouncePct = homeSessions > 0 ? Math.round((homeBounces / homeSessions) * 100) : 0;
+    const intlBouncePct = intlSessions > 0 ? Math.round((intlBounces / intlSessions) * 100) : 0;
+    const homeAvgStaySec = homeSessions > 0 ? Math.round(homeSec / homeSessions) : 0;
+    const intlAvgStaySec = intlSessions > 0 ? Math.round(intlSec / intlSessions) : 0;
+
+    // Stickiest Market (prefer >= 2 sessions so 1 fluke doesn't dominate when bigger markets exist)
+    const qualifiedMarkets = markets.filter(m => m.sessions >= 2);
+    const poolForHighlights = qualifiedMarkets.length > 0 ? qualifiedMarkets : markets;
+    const stickiestMarket = [...poolForHighlights]
+      .sort((a, b) => (b.hookRatePct * 0.4 + Math.min(b.avgStaySec / 60, 180) * 0.6) - (a.hookRatePct * 0.4 + Math.min(a.avgStaySec / 60, 180) * 0.6))[0] || null;
+
+    const highestBounceMarket = [...poolForHighlights]
+      .filter(m => m.bounceRatePct > 0)
+      .sort((a, b) => b.bounceRatePct - a.bounceRatePct || b.sessions - a.sessions)[0] || null;
+
+    // Off-Peak / Late-Night Anchor (23:00-06:00 station clock)
+    const lateNightMap = daypartCountryMinutes.lateNight;
+    let totalLateNightMins = 0;
+    for (const mins of lateNightMap.values()) totalLateNightMins += mins;
+    let offPeakAnchor = null;
+    if (totalLateNightMins > 0) {
+      const sortedLN = Array.from(lateNightMap.entries()).sort((a, b) => b[1] - a[1]);
+      // Prefer top international anchor if intl drives >= 25% of late night, else overall #1
+      const topIntlLN = sortedLN.find(([cc]) => cc !== homeCC);
+      const chosen = (topIntlLN && (topIntlLN[1] / totalLateNightMins) >= 0.25) ? topIntlLN : sortedLN[0];
+      if (chosen) {
+        const mInfo = markets.find(m => m.countryCode === chosen[0]);
+        offPeakAnchor = {
+          countryCode: chosen[0],
+          countryName: mInfo?.countryName || chosen[0],
+          isHome: chosen[0] === homeCC,
+          lateNightSharePct: Math.round((chosen[1] / totalLateNightMins) * 100),
+          lateNightHours: Number((chosen[1] / 60).toFixed(1)),
+          preferredWindow: mInfo?.preferredWindow || '23:00–02:00',
+        };
+      }
+    }
+
+    // Broadcast Clock Composition by Region (Morning, Midday, Evening, Late Night)
+    const clockByRegion = DAYPART_DEFS.map(def => {
+      const dpMap = daypartCountryMinutes[def.key];
+      let dpTotalMins = 0;
+      let dpHomeMins = 0;
+      for (const [cc, mins] of dpMap.entries()) {
+        dpTotalMins += mins;
+        if (cc === homeCC) dpHomeMins += mins;
+      }
+      const dpHomePct = dpTotalMins > 0 ? Math.round((dpHomeMins / dpTotalMins) * 100) : 0;
+      const dpIntlPct = dpTotalMins > 0 ? Math.max(0, 100 - dpHomePct) : 0;
+      const topMarkets = Array.from(dpMap.entries())
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 3)
+        .map(([cc, mins]) => {
+          const m = markets.find(x => x.countryCode === cc);
+          return {
+            countryCode: cc,
+            countryName: m?.countryName || cc,
+            sharePct: dpTotalMins > 0 ? Math.round((mins / dpTotalMins) * 100) : 0,
+            hours: Number((mins / 60).toFixed(1)),
+          };
+        });
+      return {
+        ...def,
+        totalHours: Number((dpTotalMins / 60).toFixed(1)),
+        homeSharePct: dpHomePct,
+        intlSharePct: dpIntlPct,
+        topMarkets,
+      };
+    });
+
+    // Dynamic Actionable Geo-Rotation Recommendations
+    const recommendations = [];
+
+    // 1. Home vs International retention gap / balance
+    if (intlSessions >= 2 && homeSessions >= 2) {
+      if (intlBouncePct - homeBouncePct >= 15 && intlBouncePct >= 35) {
+        recommendations.push({
+          severity: 'leak',
+          badge: '🌍 INTL RETENTION GAP',
+          title: `International bounce is ${intlBouncePct}% vs ${homeBouncePct}% in ${homeCN}`,
+          detail: `Abroad listeners (${intlCountryCount} countries, ${intlSharePct}% of TLH) leave significantly faster (<5m). Keep English/universal hooks high and limit local-language talk during international peak hours.`,
+          targetNav: 'overview',
+          ctaLabel: 'Check Rotation Scorecard',
+        });
+      } else if (intlSharePct >= 30) {
+        const topIntlNames = markets.filter(m => !m.isHome).slice(0, 2).map(m => m.countryName).join(' & ');
+        recommendations.push({
+          severity: 'promote',
+          badge: '🌍 STRONG INTL REACH',
+          title: `International markets drive ${intlSharePct}% of total listening hours`,
+          detail: `Led by ${topIntlNames} (${intlTlhHours}h TLH, avg stay ${formatStayBrief(intlAvgStaySec)}). Maintain globally recognizable tracks and international sweeps across prime clocks.`,
+          targetNav: 'schedule',
+          ctaLabel: 'Inspect Time Slots',
+        });
+      }
+    }
+
+    // 2. Late-Night / Off-Peak Timezone Anchor
+    const lateClock = clockByRegion.find(c => c.key === 'lateNight');
+    if (lateClock && lateClock.totalHours >= 0.5 && lateClock.intlSharePct >= 35 && offPeakAnchor) {
+      recommendations.push({
+        severity: 'clock',
+        badge: '🌙 TIMEZONE SHIFT OPPORTUNITY',
+        title: `Abroad listeners drive ${lateClock.intlSharePct}% of your Late Night clock (23:00–06:00)`,
+        detail: `${offPeakAnchor.countryName} leads overnight listening (${offPeakAnchor.lateNightSharePct}% share, ${offPeakAnchor.lateNightHours}h) because it's still prime evening/afternoon locally. Keep energetic A-list hits running past midnight instead of sleepy filler.`,
+        targetNav: 'schedule',
+        ctaLabel: 'Open Time Slots',
+      });
+    }
+
+    // 3. High-Bounce Market Alert
+    if (highestBounceMarket && highestBounceMarket.bounceRatePct >= 40 && highestBounceMarket.sessions >= 3) {
+      const dropHint = highestBounceMarket.topDropTrack
+        ? ` Most common exit track there: "${highestBounceMarket.topDropTrack.track}".`
+        : '';
+      recommendations.push({
+        severity: 'leak',
+        badge: '⚠️ MARKET LEAK',
+        title: `${highestBounceMarket.countryName} has a ${highestBounceMarket.bounceRatePct}% bounce rate (<5m)`,
+        detail: `Peak tune-in window for ${highestBounceMarket.countryName} is ${highestBounceMarket.preferredWindow} station time (${highestBounceMarket.sessions} sessions).${dropHint} Test stronger hooks during ${highestBounceMarket.preferredWindow}.`,
+        targetNav: 'detractors',
+        ctaLabel: 'Review Top & Flop',
+      });
+    }
+
+    // 4. High-Hook Growth Gem (secondary market with strong engagement)
+    const growthGem = markets.find(m => !m.isHome && m.hookRatePct >= 65 && m.avgStaySec >= 1200)
+      || markets.find(m => m.hookRatePct >= 70 && m.tlhSharePct < 40);
+    if (growthGem) {
+      recommendations.push({
+        severity: 'growth',
+        badge: '🌱 HIGH-HOOK MARKET',
+        title: `${growthGem.countryName} loves your rotation (${growthGem.hookRatePct}% hooked, avg ${formatStayBrief(growthGem.avgStaySec)})`,
+        detail: `Listeners in ${growthGem.countryName} peak at ${growthGem.preferredWindow} station time on ${growthGem.topDeviceCategory} (${growthGem.returnRatePct}% returning). High-ROI market for directory listings or targeted promo.`,
+        targetNav: 'listeners',
+        ctaLabel: 'View Top 10 Habits',
+      });
+    }
+
+    if (recommendations.length === 0) {
+      recommendations.push({
+        severity: 'clock',
+        badge: '📡 BUILDING GEO BASELINE',
+        title: `Tracking ${markets.length} countr${markets.length === 1 ? 'y' : 'ies'} across ${cities.length} cit${cities.length === 1 ? 'y' : 'ies'}`,
+        detail: `Switch to Past 7d or All-Time to uncover timezone shift patterns, home vs. international retention gaps, and high-hook growth markets.`,
+        targetNav: 'overview',
+        ctaLabel: 'Back to Overview',
+      });
+    }
+
+    return {
+      rangeMinutes: safeRange,
+      sourceMode: mode,
+      kpis: {
+        homeCountryCode: homeCC,
+        homeCountryName: homeCN,
+        homeTlhHours,
+        homeSharePct,
+        homeBouncePct,
+        homeAvgStaySec,
+        intlTlhHours,
+        intlSharePct,
+        intlCountryCount,
+        intlBouncePct,
+        intlAvgStaySec,
+        totalTlhHours,
+        totalCountries: markets.length,
+        totalCities: cityMap.size,
+        totalHumanListeners: allIdentities.size,
+        stickiestMarket,
+        highestBounceMarket,
+        offPeakAnchor,
+      },
+      recommendations: recommendations.slice(0, 4),
+      clockByRegion,
+      markets: markets.slice(0, 12),
+      cities,
+    };
+  } catch (err) {
+    console.error('Error computing origin rotation intelligence:', err);
+    return emptyResult;
+  }
+}
+
 module.exports = {
   db,
   getConfig,
@@ -4845,6 +5421,7 @@ module.exports = {
   getTopReturningListeners,
   getTopListenerHabitSummary,
   getOverviewRotationIntelligence,
+  getOriginRotationIntelligence,
   getNewListenerRetentionSummary,
   getListenersHistoricalSummary,
   getAggregatedStats,

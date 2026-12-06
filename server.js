@@ -15,6 +15,7 @@ const {
   getTopReturningListeners,
   getTopListenerHabitSummary,
   getOverviewRotationIntelligence,
+  getOriginRotationIntelligence,
   getNewListenerRetentionSummary,
   getListenersHistoricalSummary,
   getAggregatedStats,
@@ -546,6 +547,9 @@ app.get('/api/dashboard', async (req, res) => {
     });
     const overviewRangeMinutes = parseInt(req.query.overviewRangeMinutes, 10) === 10080 ? 10080 : 1440;
     const overviewRotation = getOverviewRotationIntelligence(overviewRangeMinutes, modeForHistory);
+    const rawOriginRange = req.query.originRangeMinutes !== undefined ? parseInt(req.query.originRangeMinutes, 10) : 10080;
+    const originRangeMinutes = [0, 1440, 10080].includes(rawOriginRange) ? rawOriginRange : 10080;
+    const originRotation = getOriginRotationIntelligence(originRangeMinutes, modeForHistory);
 
     // Collect bot activity for dedicated bottom bot card
     const botActivity = getBotActivity(1440, modeForHistory);
@@ -687,6 +691,7 @@ app.get('/api/dashboard', async (req, res) => {
       topReturningListeners,
       topListenerHabits,
       overviewRotation,
+      originRotation,
       tagRotationSuggestions,
       listenerRetention: getNewListenerRetentionSummary(1440, modeForHistory),
       history,
@@ -781,6 +786,21 @@ app.get('/api/overview/rotation', (req, res) => {
     res.json({ ok: true, rangeMinutes, overviewRotation });
   } catch (err) {
     console.error('Error fetching overview rotation intelligence:', err);
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// API: Origin Geo-Targeted Rotation & Market Intelligence
+app.get('/api/origin/rotation', (req, res) => {
+  try {
+    const rawRange = req.query.range !== undefined ? parseInt(req.query.range, 10) : 10080;
+    const rangeMinutes = [0, 1440, 10080].includes(rawRange) ? rawRange : 10080;
+    const rawMode = req.query.mode || latestState.activeSourceMode || 'live';
+    const mode = rawMode === 'imported' ? 'live' : rawMode;
+    const originRotation = getOriginRotationIntelligence(rangeMinutes, mode);
+    res.json({ ok: true, rangeMinutes, originRotation });
+  } catch (err) {
+    console.error('Error fetching origin rotation intelligence:', err);
     res.status(500).json({ ok: false, error: err.message });
   }
 });
