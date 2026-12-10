@@ -566,7 +566,7 @@ app.get('/api/dashboard', async (req, res) => {
       rangeMinutes: habitRangeMinutes,
     });
     const overviewRangeMinutes = parseInt(req.query.overviewRangeMinutes, 10) === 10080 ? 10080 : 1440;
-    const overviewRotation = getOverviewRotationIntelligence(overviewRangeMinutes, modeForHistory);
+    const overviewRotation = getOverviewRotationIntelligence(overviewRangeMinutes, modeForHistory, excludeBots);
     const rawOriginRange = req.query.originRangeMinutes !== undefined ? parseInt(req.query.originRangeMinutes, 10) : 10080;
     const originRangeMinutes = [0, 1440, 10080].includes(rawOriginRange) ? rawOriginRange : 10080;
     const originRotation = getOriginRotationIntelligence(originRangeMinutes, modeForHistory, excludeBots);
@@ -806,10 +806,11 @@ app.get('/api/listeners/habits', (req, res) => {
 app.get('/api/overview/rotation', (req, res) => {
   try {
     const rangeMinutes = parseInt(req.query.range, 10) === 10080 ? 10080 : 1440;
+    const excludeBots = req.query.excludeBots !== '0' && req.query.excludeBots !== 'false';
     const rawMode = req.query.mode || latestState.activeSourceMode || 'live';
     const mode = rawMode === 'imported' ? 'live' : rawMode;
-    const overviewRotation = getOverviewRotationIntelligence(rangeMinutes, mode);
-    res.json({ ok: true, rangeMinutes, overviewRotation });
+    const overviewRotation = getOverviewRotationIntelligence(rangeMinutes, mode, excludeBots);
+    res.json({ ok: true, rangeMinutes, excludeBots, overviewRotation });
   } catch (err) {
     console.error('Error fetching overview rotation intelligence:', err);
     res.status(500).json({ ok: false, error: err.message });

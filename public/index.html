@@ -253,7 +253,8 @@
         <div class="ov-command-bar">
           <div class="ov-command-bar-left">
             <span id="ovRotationScopeBadge" class="time-bound-badge time-24h">⏱️ Past 24h Rotation Window</span>
-            <span class="ov-command-note">Human listeners only • Station Admin ("Me"), bots &amp; stream placeholders excluded</span>
+            <span id="ovBotStatusBadge" class="kpi-subtag emerald">🤖 Bots Excluded</span>
+            <span class="ov-command-note">Station Admin ("Me") &amp; stream placeholders excluded • Deltas compare vs. prior window</span>
           </div>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
             <div class="segmented-tabs" id="overviewRotationScopeTabs" role="tablist" aria-label="Rotation intelligence window">
@@ -263,7 +264,92 @@
           </div>
         </div>
 
-        <!-- 4 Decision KPI Cards -->
+        <!-- 4 Audience Volume & Flow Cards (Listeners, Connections, Drop-Ins, Drop-Outs) -->
+        <section id="overviewPulseKpiGrid" class="kpi-grid ov-decision-kpi-grid ov-pulse-kpi-grid" aria-label="Audience volume and flow counters">
+          <article class="kpi-card ov-kpi-card ov-pulse-card" data-nav-jump="listeners" title="Unique listeners in selected window (tagged rotated IPs merged) — click to view Listeners">
+            <div class="kpi-header">
+              <span>👥 LISTENERS</span>
+              <span id="ovPulseListenersDelta" class="ov-delta-badge flat mono">--</span>
+            </div>
+            <div class="kpi-value-row">
+              <div id="ovPulseListenersVal" class="kpi-number mono">0</div>
+              <div id="ovPulsePeakTag" class="kpi-subtag cyan">Peak: 0</div>
+            </div>
+            <div class="kpi-footer">
+              <span id="ovPulseListenersFooterLeft">New: <strong class="mono">0</strong> • Return: <strong class="mono">0</strong></span>
+              <span id="ovPulseListenersFooterRight">Live: <strong class="mono">0</strong></span>
+            </div>
+          </article>
+
+          <article class="kpi-card ov-kpi-card ov-pulse-card" data-nav-jump="listeners" title="Total streaming connections &amp; Total Listening Hours (TLH) in selected window">
+            <div class="kpi-header">
+              <span>🔌 CONNECTIONS &amp; TLH</span>
+              <span id="ovPulseConnDelta" class="ov-delta-badge flat mono">--</span>
+            </div>
+            <div class="kpi-value-row">
+              <div id="ovPulseConnVal" class="kpi-number mono">0</div>
+              <div id="ovPulseTlhTag" class="kpi-subtag amber">0h TLH</div>
+            </div>
+            <div class="kpi-footer">
+              <span id="ovPulseConnFooterLeft">Avg: <strong class="mono">0</strong> conn/listener</span>
+              <span id="ovPulseConnFooterRight">Avg live: <strong class="mono">0</strong></span>
+            </div>
+          </article>
+
+          <article class="kpi-card ov-kpi-card ov-pulse-card tone-in" data-nav-jump="schedule" title="Drop-Ins: sessions that started in this window — click to inspect Time Slots">
+            <div class="kpi-header">
+              <span>🟢 DROP-INS (TUNE-INS)</span>
+              <span id="ovPulseDropInsDelta" class="ov-delta-badge flat mono">--</span>
+            </div>
+            <div class="kpi-value-row">
+              <div id="ovPulseDropInsVal" class="kpi-number mono" style="color:var(--accent-emerald)">+0</div>
+              <div id="ovPulsePeakInTag" class="kpi-subtag emerald">Peak: --</div>
+            </div>
+            <div class="kpi-footer">
+              <span id="ovPulseDropInsFooterLeft">First-time: <strong class="mono">0</strong></span>
+              <span id="ovPulseDropInsFooterRight">Returning: <strong class="mono">0</strong></span>
+            </div>
+          </article>
+
+          <article class="kpi-card ov-kpi-card ov-pulse-card tone-out" data-nav-jump="detractors" title="Drop-Outs: ended sessions split into Early Bounces (&lt;5m) vs Natural Exits (≥5m) — click to review Top &amp; Flop">
+            <div class="kpi-header">
+              <span>🔴 DROP-OUTS (EXITS)</span>
+              <span id="ovPulseDropOutsDelta" class="ov-delta-badge flat mono">--</span>
+            </div>
+            <div class="kpi-value-row">
+              <div id="ovPulseDropOutsVal" class="kpi-number mono" style="color:var(--accent-crimson)">-0</div>
+              <div id="ovPulseEarlyTag" class="kpi-subtag warning">0 early &lt;5m</div>
+            </div>
+            <div class="kpi-footer">
+              <span id="ovPulseDropOutsFooterLeft">Early &lt;5m: <strong class="mono">0</strong> (0%)</span>
+              <span id="ovPulseDropOutsFooterRight">Natural ≥5m: <strong class="mono">0</strong></span>
+            </div>
+          </article>
+        </section>
+
+        <!-- Compact Drop-In vs. Drop-Out Flow Bar Chart (24h Hourly / 7d Daily) -->
+        <section class="panel" id="overviewFlowPanel" aria-label="Drop-ins versus drop-outs flow timeline">
+          <div class="panel-header">
+            <div class="panel-title-group">
+              <h2>
+                <span>Audience Flow — Drop-Ins vs. Drop-Outs</span>
+                <span id="ovFlowScopeBadge" class="time-bound-badge time-24h">24 Hourly Buckets</span>
+                <span id="ovFlowNetBadge" class="mount-tag">Net: 0</span>
+              </h2>
+              <div class="panel-subtitle" id="ovFlowSubtitle">Green bars up = tune-ins • Red bars down = early drop-outs (&lt;5m) • Muted bars down = natural exits (≥5m)</div>
+            </div>
+            <div class="ov-flow-legend">
+              <span class="ov-flow-leg-item"><span class="ov-flow-dot in"></span> Drop-Ins</span>
+              <span class="ov-flow-leg-item"><span class="ov-flow-dot early"></span> Early Drop-Outs (&lt;5m)</span>
+              <span class="ov-flow-leg-item"><span class="ov-flow-dot natural"></span> Natural Exits (≥5m)</span>
+            </div>
+          </div>
+          <div class="panel-body">
+            <div id="ovFlowChart" class="ov-flow-chart" aria-label="Drop-ins versus drop-outs bar chart"></div>
+          </div>
+        </section>
+
+        <!-- 4 Rotation Decision KPI Cards -->
         <section id="overviewDecisionKpiGrid" class="kpi-grid ov-decision-kpi-grid" aria-label="Rotation and growth decision metrics">
           <article class="kpi-card ov-kpi-card" data-nav-jump="listeners" title="Click to inspect New Listener Retention &amp; Conversion">
             <div class="kpi-header">

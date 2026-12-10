@@ -2477,6 +2477,8 @@
   function renderOverviewRotationCommandCenter(rotData) {
     if (!rotData) return;
     const k = rotData.kpis || {};
+    const pulse = rotData.pulse || {};
+    const deltas = pulse.deltas || {};
     const sc = rotData.scorecard || {};
     const recs = rotData.recommendations || [];
     const dayparts = rotData.dayparts || [];
@@ -2490,6 +2492,12 @@
     if (scopeBadge) {
       scopeBadge.textContent = is7d ? '📅 Past 7d Rotation Window' : '⏱️ Past 24h Rotation Window';
       scopeBadge.className = is7d ? 'time-bound-badge time-7d' : 'time-bound-badge time-24h';
+    }
+    const ovBotBadge = document.getElementById('ovBotStatusBadge');
+    if (ovBotBadge) {
+      const botsHidden = rotData.excludeBots !== undefined ? Boolean(rotData.excludeBots) : graphsExcludeBots;
+      ovBotBadge.textContent = botsHidden ? '🤖 Bots Excluded' : '🤖 Bots Included';
+      ovBotBadge.className = botsHidden ? 'kpi-subtag emerald' : 'kpi-subtag warning';
     }
     const scScopeBadge = document.getElementById('scorecardScopeBadge');
     if (scScopeBadge) {
@@ -2508,6 +2516,127 @@
       const el = document.getElementById(id);
       if (el) el.innerHTML = v;
     };
+
+    const setDeltaBadge = (id, pct, invertGood = false) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      const priorLabel = is7d ? 'vs prev 7d' : 'vs prev 24h';
+      if (pct === null || pct === undefined || Number.isNaN(Number(pct))) {
+        el.textContent = 'Baseline';
+        el.className = 'ov-delta-badge flat mono';
+        el.title = `Collecting previous ${is7d ? '7d' : '24h'} comparison baseline`;
+        return;
+      }
+      const n = Number(pct);
+      if (n === 0) {
+        el.textContent = '0%';
+        el.className = 'ov-delta-badge flat mono';
+        el.title = `No change ${priorLabel}`;
+      } else {
+        const isPositive = n > 0;
+        const isGood = invertGood ? !isPositive : isPositive;
+        el.textContent = `${isPositive ? '▲ +' : '▼ '}${n}%`;
+        el.className = `ov-delta-badge ${isGood ? 'up' : 'down'} mono`;
+        el.title = `${isPositive ? '+' : ''}${n}% ${priorLabel}`;
+      }
+    };
+
+    // 0. Audience Volume & Flow Strip (Listeners, Connections, Drop-Ins, Drop-Outs)
+    const liveNowCount = dashboardState?.kpis?.currentListeners ?? pulse.activeSessionsNow ?? 0;
+    const peakTimeStr = pulse.peakConcurrentTs
+      ? new Date(pulse.peakConcurrentTs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      : '';
+    setTxt('ovPulseListenersVal', pulse.uniqueListeners ?? k.uniqueListeners ?? 0);
+    setDeltaBadge('ovPulseListenersDelta', deltas.listenersPct, false);
+    setTxt('ovPulsePeakTag', peakTimeStr ? `Peak: ${pulse.peakConcurrent || 0} (${peakTimeStr})` : `Peak: ${pulse.peakConcurrent || 0}`);
+    setHtml(
+      'ovPulseListenersFooterLeft',
+      `New: <strong class="mono">${pulse.newListeners || 0}</strong> • Return: <strong class="mono">${pulse.returningListeners || 0}</strong>`
+    );
+    setHtml('ovPulseListenersFooterRight', `Live: <strong class="mono">${liveNowCount}</strong>`);
+
+    setTxt('ovPulseConnVal', pulse.totalConnections ?? k.totalSessions ?? 0);
+    setDeltaBadge('ovPulseConnDelta', deltas.connectionsPct, false);
+    setTxt('ovPulseTlhTag', `${pulse.totalTlhHours || 0}h TLH`);
+    setHtml('ovPulseConnFooterLeft', `Avg: <strong class="mono">${pulse.connectionsPerListener || 0}</strong> conn/listener`);
+    setHtml('ovPulseConnFooterRight', `Avg live: <strong class="mono">${pulse.avgConcurrent || 0}</strong>`);
+
+    setTxt('ovPulseDropInsVal', `+${pulse.dropIns || 0}`);
+    setDeltaBadge('ovPulseDropInsDelta', deltas.dropInsPct, false);
+    setTxt(
+      'ovPulsePeakInTag',
+      pulse.peakDropInCount > 0 ? `Peak: ${pulse.peakDropInLabel} (+${pulse.peakDropInCount})` : 'Peak: --'
+    );
+    setHtml('ovPulseDropInsFooterLeft', `First-time: <strong class="mono">${pulse.firstTimeDropIns || 0}</strong>`);
+    setHtml('ovPulseDropInsFooterRight', `Returning: <strong class="mono">${pulse.returningDropIns || 0}</strong>`);
+
+    setTxt('ovPulseDropOutsVal', `-${pulse.dropOuts || 0}`);
+    setDeltaBadge('ovPulseDropOutsDelta', deltas.dropOutsPct, true);
+    setTxt('ovPulseEarlyTag', `${pulse.earlyDropOuts || 0} early <5m`);
+    setHtml(
+      'ovPulseDropOutsFooterLeft',
+      `Early &lt;5m: <strong class="mono">${pulse.earlyDropOuts || 0}</strong> (${pulse.earlyDropOutRatePct || 0}%)`
+    );
+    setHtml('ovPulseDropOutsFooterRight', `Natural ≥5m: <strong class="mono">${pulse.naturalExits || 0}</strong>`);
+
+    // 0b. Audience Flow Chart (24h Hourly / 7d Daily Drop-Ins vs. Drop-Outs)
+    const flowScopeBadge = document.getElementById('ovFlowScopeBadge');
+    if (flowScopeBadge) {
+      flowScopeBadge.textContent = is7d ? '📅 7 Daily Buckets' : '⏱️ 24 Hourly Buckets';
+      flowScopeBadge.className = is7d ? 'time-bound-badge time-7d' : 'time-bound-badge time-24h';
+    }
+    const flowNetBadge = document.getElementById('ovFlowNetBadge');
+    if (flowNetBadge) {
+      const nf = Number(pulse.netFlow || 0);
+      flowNetBadge.textContent = `Net: ${nf > 0 ? `+${nf}` : nf}`;
+      flowNetBadge.style.color = nf > 0
+        ? 'var(--accent-emerald)'
+        : (nf < 0 ? 'var(--accent-crimson)' : 'var(--text-secondary)');
+    }
+    const flowEl = document.getElementById('ovFlowChart');
+    if (flowEl) {
+      const series = Array.isArray(pulse.flowSeries) ? pulse.flowSeries : [];
+      if (series.length === 0) {
+        flowEl.innerHTML = `<div style="color:var(--text-muted);font-size:12px;padding:12px 4px">Waiting for listener tune-ins &amp; exits in this window.</div>`;
+      } else {
+        const maxIn = Math.max(1, ...series.map(b => b.dropIns || 0));
+        const maxOut = Math.max(1, ...series.map(b => b.totalDropOuts || 0));
+        const scaleMax = Math.max(maxIn, maxOut, 1);
+
+        flowEl.innerHTML = series.map((b, idx) => {
+          const inCount = b.dropIns || 0;
+          const earlyCount = b.earlyDropOuts || 0;
+          const natCount = b.naturalExits || 0;
+          const outCount = b.totalDropOuts || 0;
+          const inPct = inCount > 0 ? Math.max(8, Math.round((inCount / scaleMax) * 100)) : 0;
+          const earlyPct = earlyCount > 0 ? Math.max(6, Math.round((earlyCount / scaleMax) * 100)) : 0;
+          const natPct = natCount > 0 ? Math.max(6, Math.round((natCount / scaleMax) * 100)) : 0;
+          // Cap combined bottom stack at 100%
+          const totalBotPct = earlyPct + natPct;
+          const normEarlyPct = totalBotPct > 100 ? Math.round((earlyPct / totalBotPct) * 100) : earlyPct;
+          const normNatPct = totalBotPct > 100 ? Math.max(0, 100 - normEarlyPct) : natPct;
+
+          const showLabel = is7d || idx % 2 === 0 || idx === series.length - 1;
+          const tooltip = `${b.label} — Drop-Ins: +${inCount} | Early Drop-Outs (<5m): -${earlyCount} | Natural Exits (≥5m): -${natCount} | Net: ${b.netFlow > 0 ? `+${b.netFlow}` : b.netFlow} | Peak Live: ${b.peakListeners || 0}`;
+
+          return `
+            <div class="ov-flow-col" title="${escapeHtml(tooltip)}">
+              <div class="ov-flow-count mono${inCount > 0 ? ' in' : ''}">${inCount > 0 ? `+${inCount}` : ''}</div>
+              <div class="ov-flow-top">
+                <div class="ov-flow-bar-in" style="height:${inPct}%"></div>
+              </div>
+              <div class="ov-flow-axis"></div>
+              <div class="ov-flow-bottom">
+                ${earlyCount > 0 ? `<div class="ov-flow-bar-early${natCount === 0 ? ' only-out' : ''}" style="height:${normEarlyPct}%"></div>` : ''}
+                ${natCount > 0 ? `<div class="ov-flow-bar-natural" style="height:${normNatPct}%"></div>` : ''}
+              </div>
+              <div class="ov-flow-count mono${outCount > 0 ? ' out' : ''}">${outCount > 0 ? `-${outCount}` : ''}</div>
+              <div class="ov-flow-label mono">${showLabel ? escapeHtml(is7d ? b.label : b.shortLabel) : '&nbsp;'}</div>
+            </div>
+          `;
+        }).join('');
+      }
+    }
 
     // 1. Decision KPIs
     const hookPct = Number(k.hookRatePct || 0);
@@ -2724,7 +2853,7 @@
 
   async function fetchOverviewRotation() {
     try {
-      const res = await fetch(`/api/overview/rotation?range=${overviewRotationRange}`);
+      const res = await fetch(`/api/overview/rotation?range=${overviewRotationRange}&excludeBots=${graphsExcludeBots ? 1 : 0}`);
       if (!res.ok) return;
       const data = await res.json();
       if (data.ok && data.overviewRotation) {

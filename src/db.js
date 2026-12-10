@@ -4055,9 +4055,10 @@ function getTopListenerHabitSummary(limit = 10, sourceMode = 'live', options = {
  * - Produces 4 Decision KPIs, Actionable Rotation Brief, Songs & Artists Promote/Cut Scorecards,
  *   4-Daypart Clock Health, and Recent Spins Impact Ledger.
  */
-function getOverviewRotationIntelligence(rangeMinutes = 1440, sourceMode = 'live') {
+function getOverviewRotationIntelligence(rangeMinutes = 1440, sourceMode = 'live', excludeBots = true) {
   const safeRange = rangeMinutes === 10080 ? 10080 : (rangeMinutes === 0 ? 0 : 1440);
   const mode = sourceMode === 'imported' ? 'live' : (sourceMode || 'live');
+  const excludeFlag = excludeBots ? 1 : 0;
   const now = Date.now();
   const since = safeRange > 0 ? now - safeRange * 60 * 1000 : 0;
 
@@ -4128,9 +4129,44 @@ function getOverviewRotationIntelligence(rangeMinutes = 1440, sourceMode = 'live
     worstTrack: null,
   }));
 
+  const emptyPulse = {
+    uniqueListeners: 0,
+    newListeners: 0,
+    returningListeners: 0,
+    peakConcurrent: 0,
+    peakConcurrentTs: 0,
+    avgConcurrent: 0,
+    activeSessionsNow: 0,
+    totalConnections: 0,
+    totalTlhHours: 0,
+    connectionsPerListener: 0,
+    dropIns: 0,
+    firstTimeDropIns: 0,
+    returningDropIns: 0,
+    peakDropInLabel: '--',
+    peakDropInCount: 0,
+    dropOuts: 0,
+    earlyDropOuts: 0,
+    naturalExits: 0,
+    earlyDropOutRatePct: 0,
+    netFlow: 0,
+    topExitTrack: '',
+    deltas: {
+      listenersPct: null,
+      connectionsPct: null,
+      tlhPct: null,
+      dropInsPct: null,
+      dropOutsPct: null,
+    },
+    bucketUnit: safeRange === 10080 ? 'day' : 'hour',
+    flowSeries: [],
+  };
+
   const emptyResult = {
     rangeMinutes: safeRange,
     sourceMode: mode,
+    excludeBots: Boolean(excludeBots),
+    pulse: emptyPulse,
     kpis: {
       hookRatePct: 0,
       newHookRatePct: 0,
@@ -4181,10 +4217,11 @@ function getOverviewRotationIntelligence(rangeMinutes = 1440, sourceMode = 'live
     };
 
     // 2. Fetch snapshots to reconstruct track spins & daypart concurrency
+    const snapCountCol = excludeBots ? 'COALESCE(human_count, listener_count)' : 'listener_count';
     const snapRows = db.prepare(`
       SELECT
         ts,
-        COALESCE(human_count, listener_count) as listeners,
+        ${snapCountCol} as listeners,
         current_track
       FROM snapshots
       WHERE source_mode = ?
@@ -4275,8 +4312,18 @@ function getOverviewRotationIntelligence(rangeMinutes = 1440, sourceMode = 'live
       })
       .filter(sp => sp.samples >= 2 || sp.isLive || sp.durationSec >= 30);
 
-    // 3. Query human listener sessions in the same window (merged by tag identity)
-    const customBotRules = getBotUserAgents();
+    // 3. Query listener sessions in the same window (merged by tag identity)
+    const customBotRules = excludeBots ? getBotUserAgents() : [];
+    const filterSessionsByBots = (rows) => {
+      if (!excludeBots) return rows;
+      return rows.filter(s => {
+        const p = parseUserAgent(s.user_agent);
+        if (p.isRipper || p.category === 'Bot / Ripper') return false;
+        if (customBotRules.length > 0 && matchesCustomBotUa(s.user_agent, p.player || s.player, customBotRules)) return false;
+        return true;
+      });
+    };
+
     const rawSessionRows = db.prepare(`
       SELECT
         ${LISTENER_IDENTITY_SQL} as identity_key,
@@ -4294,21 +4341,267 @@ function getOverviewRotationIntelligence(rangeMinutes = 1440, sourceMode = 'live
       WHERE ls.source_mode = ?
         AND (? = 0 OR ls.last_seen >= ?)
         AND ls.ip NOT IN (${ADMIN_IP_SUBQUERY})
-        AND ls.category != 'Bot / Ripper'
-        AND ls.ip NOT IN (SELECT ip FROM bot_ips)
-        AND LOWER(ls.user_agent) NOT LIKE '%bot%'
-        AND LOWER(ls.user_agent) NOT LIKE '%onlineradiobox%'
-        AND LOWER(ls.user_agent) NOT LIKE '%crawler%'
-        AND LOWER(ls.user_agent) NOT LIKE '%spider%'
-        AND LOWER(ls.user_agent) NOT LIKE '%streamripper%'
+        AND (? = 0 OR (
+          ls.category != 'Bot / Ripper'
+          AND ls.ip NOT IN (SELECT ip FROM bot_ips)
+          AND LOWER(ls.user_agent) NOT LIKE '%bot%'
+          AND LOWER(ls.user_agent) NOT LIKE '%onlineradiobox%'
+          AND LOWER(ls.user_agent) NOT LIKE '%crawler%'
+          AND LOWER(ls.user_agent) NOT LIKE '%spider%'
+          AND LOWER(ls.user_agent) NOT LIKE '%streamripper%'
+        ))
         AND ls.duration_seconds >= 15
-    `).all(mode, since, since);
-    const sessionRows = customBotRules.length > 0
-      ? rawSessionRows.filter(s => {
-          const p = parseUserAgent(s.user_agent);
-          return !p.isRipper && !matchesCustomBotUa(s.user_agent, p.player || s.player, customBotRules);
-        })
-      : rawSessionRows;
+    `).all(mode, since, since, excludeFlag);
+    const sessionRows = filterSessionsByBots(rawSessionRows);
+
+    // 3b. Audience Volume & Flow Pulse (current window + previous window deltas + 24h/7d flow buckets)
+    const firstEverMap = new Map();
+    try {
+      const firstRows = db.prepare(`
+        SELECT ${LISTENER_IDENTITY_SQL} as identity_key, MIN(ls.first_seen) as first_ever
+        FROM listener_sessions ls
+        LEFT JOIN ip_aliases ia ON ls.ip = ia.ip
+        WHERE ls.source_mode = ?
+          AND ls.ip NOT IN (${ADMIN_IP_SUBQUERY})
+        GROUP BY identity_key
+      `).all(mode);
+      for (const r of firstRows) {
+        if (r.identity_key) firstEverMap.set(r.identity_key, Number(r.first_ever) || 0);
+      }
+    } catch (_) {}
+
+    const prevSince = safeRange > 0 ? since - safeRange * 60 * 1000 : 0;
+    let prevSessionRows = [];
+    if (safeRange > 0) {
+      const rawPrevRows = db.prepare(`
+        SELECT
+          ${LISTENER_IDENTITY_SQL} as identity_key,
+          ls.ip,
+          ls.user_agent,
+          ls.player,
+          ls.first_seen,
+          ls.last_seen,
+          ls.duration_seconds,
+          ls.is_active
+        FROM listener_sessions ls
+        LEFT JOIN ip_aliases ia ON ls.ip = ia.ip
+        WHERE ls.source_mode = ?
+          AND ls.last_seen >= ?
+          AND ls.last_seen < ?
+          AND ls.ip NOT IN (${ADMIN_IP_SUBQUERY})
+          AND (? = 0 OR (
+            ls.category != 'Bot / Ripper'
+            AND ls.ip NOT IN (SELECT ip FROM bot_ips)
+            AND LOWER(ls.user_agent) NOT LIKE '%bot%'
+            AND LOWER(ls.user_agent) NOT LIKE '%onlineradiobox%'
+            AND LOWER(ls.user_agent) NOT LIKE '%crawler%'
+            AND LOWER(ls.user_agent) NOT LIKE '%spider%'
+            AND LOWER(ls.user_agent) NOT LIKE '%streamripper%'
+          ))
+          AND ls.duration_seconds >= 15
+      `).all(mode, prevSince, since, excludeFlag);
+      prevSessionRows = filterSessionsByBots(rawPrevRows);
+    }
+
+    // Build chronological flow buckets (24 hourly buckets for 24h, 7 daily buckets for 7d)
+    const is7dMode = safeRange === 10080;
+    const flowBuckets = [];
+    if (is7dMode) {
+      const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+      const todayStart = new Date(now);
+      todayStart.setHours(0, 0, 0, 0);
+      for (let i = 6; i >= 0; i--) {
+        const d = new Date(todayStart.getTime() - i * 24 * 3600 * 1000);
+        const startTs = d.getTime();
+        const endTs = startTs + 24 * 3600 * 1000;
+        const dd = String(d.getDate()).padStart(2, '0');
+        flowBuckets.push({
+          label: `${dayNames[d.getDay()]} ${dd}`,
+          shortLabel: dayNames[d.getDay()],
+          startTs,
+          endTs,
+          dropIns: 0,
+          earlyDropOuts: 0,
+          naturalExits: 0,
+          totalDropOuts: 0,
+          peakListeners: 0,
+          netFlow: 0,
+        });
+      }
+    } else {
+      const curHourStart = new Date(now);
+      curHourStart.setMinutes(0, 0, 0);
+      for (let i = 23; i >= 0; i--) {
+        const startTs = curHourStart.getTime() - i * 3600 * 1000;
+        const endTs = startTs + 3600 * 1000;
+        const h = new Date(startTs).getHours();
+        const hh = String(h).padStart(2, '0');
+        flowBuckets.push({
+          label: `${hh}:00`,
+          shortLabel: `${hh}h`,
+          startTs,
+          endTs,
+          dropIns: 0,
+          earlyDropOuts: 0,
+          naturalExits: 0,
+          totalDropOuts: 0,
+          peakListeners: 0,
+          netFlow: 0,
+        });
+      }
+    }
+
+    const findFlowBucket = (ts) => {
+      for (let i = flowBuckets.length - 1; i >= 0; i--) {
+        if (ts >= flowBuckets[i].startTs && ts < flowBuckets[i].endTs) return flowBuckets[i];
+      }
+      return null;
+    };
+
+    let peakConcurrent = 0;
+    let peakConcurrentTs = 0;
+    let sumSnapListeners = 0;
+    for (const sr of snapRows) {
+      const ts = Number(sr.ts) || 0;
+      const cnt = Math.max(0, Number(sr.listeners) || 0);
+      sumSnapListeners += cnt;
+      if (cnt > peakConcurrent) {
+        peakConcurrent = cnt;
+        peakConcurrentTs = ts;
+      }
+      const fb = findFlowBucket(ts);
+      if (fb && cnt > fb.peakListeners) fb.peakListeners = cnt;
+    }
+    const avgConcurrent = snapRows.length > 0 ? Number((sumSnapListeners / snapRows.length).toFixed(1)) : 0;
+
+    const currentIdentities = new Set();
+    const newIdentitySet = new Set();
+    const returningIdentitySet = new Set();
+    let totalPulseSec = 0;
+    let activeSessionsNow = 0;
+    let dropIns = 0;
+    let firstTimeDropIns = 0;
+    let returningDropIns = 0;
+    let dropOuts = 0;
+    let earlyDropOuts = 0;
+    let naturalExits = 0;
+    const pulseExitTrackMap = new Map();
+
+    for (const s of sessionRows) {
+      const dur = Math.max(15, Number(s.duration_seconds) || 0);
+      const startTs = Number(s.first_seen) || (Number(s.last_seen) - dur * 1000);
+      const endTs = Number(s.last_seen) || now;
+      totalPulseSec += dur;
+      currentIdentities.add(s.identity_key);
+      const firstEver = firstEverMap.get(s.identity_key) || startTs;
+      const isNewListener = safeRange > 0 ? firstEver >= since : false;
+      if (isNewListener) newIdentitySet.add(s.identity_key);
+      else returningIdentitySet.add(s.identity_key);
+
+      if (Number(s.is_active) === 1) activeSessionsNow++;
+
+      // Count as Drop-In if session started inside the window (or all sessions if All-Time)
+      if (safeRange === 0 || startTs >= since) {
+        dropIns++;
+        if (isNewListener) firstTimeDropIns++;
+        else returningDropIns++;
+        const inBucket = findFlowBucket(startTs);
+        if (inBucket) inBucket.dropIns++;
+      }
+
+      // Count as Drop-Out if session ended inside the window
+      if (Number(s.is_active) === 0 && (safeRange === 0 || endTs >= since)) {
+        dropOuts++;
+        const isEarly = dur < 300;
+        if (isEarly) earlyDropOuts++;
+        else naturalExits++;
+        const outBucket = findFlowBucket(endTs);
+        if (outBucket) {
+          if (isEarly) outBucket.earlyDropOuts++;
+          else outBucket.naturalExits++;
+          outBucket.totalDropOuts++;
+        }
+        const cleanExit = decodeTrackTitle(s.last_track);
+        if (isValidSongTrack(cleanExit)) {
+          const norm = cleanExit.toLowerCase();
+          if (!pulseExitTrackMap.has(norm)) {
+            pulseExitTrackMap.set(norm, { track: cleanExit, count: 0, earlyCount: 0 });
+          }
+          const e = pulseExitTrackMap.get(norm);
+          e.count++;
+          if (isEarly) e.earlyCount++;
+        }
+      }
+    }
+
+    let peakDropInLabel = '--';
+    let peakDropInCount = 0;
+    for (const b of flowBuckets) {
+      b.netFlow = b.dropIns - b.totalDropOuts;
+      if (b.dropIns > peakDropInCount) {
+        peakDropInCount = b.dropIns;
+        peakDropInLabel = b.label;
+      }
+    }
+
+    // Previous period totals for deltas
+    const prevIdentities = new Set();
+    let prevTotalSec = 0;
+    let prevDropIns = 0;
+    let prevDropOuts = 0;
+    for (const ps of prevSessionRows) {
+      const dur = Math.max(15, Number(ps.duration_seconds) || 0);
+      const startTs = Number(ps.first_seen) || (Number(ps.last_seen) - dur * 1000);
+      const endTs = Number(ps.last_seen) || prevSince;
+      prevIdentities.add(ps.identity_key);
+      prevTotalSec += dur;
+      if (startTs >= prevSince && startTs < since) prevDropIns++;
+      if (Number(ps.is_active) === 0 && endTs >= prevSince && endTs < since) prevDropOuts++;
+    }
+
+    const calcDeltaPct = (curr, prev) => {
+      if (!prev || prev <= 0) return null;
+      return Math.round(((curr - prev) / prev) * 100);
+    };
+
+    const topPulseExit = Array.from(pulseExitTrackMap.values())
+      .sort((a, b) => b.earlyCount - a.earlyCount || b.count - a.count)[0];
+
+    const totalTlhHours = Number((totalPulseSec / 3600).toFixed(1));
+    const pulseUniqueListeners = currentIdentities.size;
+    const totalConnections = sessionRows.length;
+    const pulse = {
+      uniqueListeners: pulseUniqueListeners,
+      newListeners: newIdentitySet.size,
+      returningListeners: returningIdentitySet.size,
+      peakConcurrent: Math.max(peakConcurrent, activeSessionsNow),
+      peakConcurrentTs,
+      avgConcurrent,
+      activeSessionsNow,
+      totalConnections,
+      totalTlhHours,
+      connectionsPerListener: pulseUniqueListeners > 0 ? Number((totalConnections / pulseUniqueListeners).toFixed(1)) : 0,
+      dropIns,
+      firstTimeDropIns,
+      returningDropIns,
+      peakDropInLabel,
+      peakDropInCount,
+      dropOuts,
+      earlyDropOuts,
+      naturalExits,
+      earlyDropOutRatePct: dropOuts > 0 ? Math.round((earlyDropOuts / dropOuts) * 100) : 0,
+      netFlow: dropIns - dropOuts,
+      topExitTrack: topPulseExit ? topPulseExit.track : '',
+      deltas: {
+        listenersPct: calcDeltaPct(pulseUniqueListeners, prevIdentities.size),
+        connectionsPct: calcDeltaPct(totalConnections, prevSessionRows.length),
+        tlhPct: calcDeltaPct(totalPulseSec, prevTotalSec),
+        dropInsPct: calcDeltaPct(dropIns, prevDropIns),
+        dropOutsPct: calcDeltaPct(dropOuts, prevDropOuts),
+      },
+      bucketUnit: is7dMode ? 'day' : 'hour',
+      flowSeries: flowBuckets,
+    };
 
     const daypartSessions = {};
     for (const d of DAYPART_DEFS) {
@@ -4895,6 +5188,8 @@ function getOverviewRotationIntelligence(rangeMinutes = 1440, sourceMode = 'live
     return {
       rangeMinutes: safeRange,
       sourceMode: mode,
+      excludeBots: Boolean(excludeBots),
+      pulse,
       kpis: {
         hookRatePct,
         newHookRatePct,

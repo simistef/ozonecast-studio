@@ -5207,6 +5207,185 @@ button, input, select, textarea {
   color: hsl(204, 82%, 38%);
 }
 
+/* =========================================================================
+   Overview — Audience Volume & Flow Strip + Drop-In / Drop-Out Flow Chart
+   ========================================================================= */
+
+.ov-pulse-card.tone-in {
+  border-top: 2px solid var(--accent-emerald);
+}
+
+.ov-pulse-card.tone-out {
+  border-top: 2px solid var(--accent-crimson);
+}
+
+.ov-delta-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.ov-delta-badge.up {
+  background: var(--accent-emerald-soft);
+  color: var(--accent-emerald);
+  border: 1px solid hsla(152, 76%, 46%, 0.32);
+}
+
+.ov-delta-badge.down {
+  background: var(--accent-crimson-soft);
+  color: var(--accent-crimson);
+  border: 1px solid hsla(355, 84%, 60%, 0.32);
+}
+
+.ov-delta-badge.flat {
+  background: var(--bg-surface-elevated);
+  color: var(--text-muted);
+  border: 1px solid var(--border-subtle);
+}
+
+.ov-flow-legend {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.ov-flow-leg-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.ov-flow-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  display: inline-block;
+}
+
+.ov-flow-dot.in { background: var(--accent-emerald); }
+.ov-flow-dot.early { background: var(--accent-crimson); }
+.ov-flow-dot.natural { background: hsla(215, 20%, 58%, 0.55); }
+
+.ov-flow-chart {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 5px;
+  align-items: stretch;
+  padding: 6px 4px 2px;
+  overflow-x: auto;
+}
+
+.ov-flow-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 24px;
+  position: relative;
+}
+
+.ov-flow-count {
+  font-size: 9.5px;
+  line-height: 1;
+  height: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+}
+
+.ov-flow-count.in { color: var(--accent-emerald); font-weight: 700; }
+.ov-flow-count.out { color: var(--accent-crimson); font-weight: 700; }
+
+.ov-flow-top {
+  width: 100%;
+  max-width: 34px;
+  height: 54px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+.ov-flow-bar-in {
+  width: 78%;
+  border-radius: 3px 3px 0 0;
+  background: var(--accent-emerald);
+  min-height: 0;
+  transition: height 0.25s ease, opacity 0.15s ease;
+}
+
+.ov-flow-axis {
+  width: 100%;
+  height: 1px;
+  background: var(--border-strong, var(--border-subtle));
+  margin: 1px 0;
+}
+
+.ov-flow-bottom {
+  width: 100%;
+  max-width: 34px;
+  height: 54px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+}
+
+.ov-flow-bar-early {
+  width: 78%;
+  background: var(--accent-crimson);
+  transition: height 0.25s ease;
+}
+
+.ov-flow-bar-natural {
+  width: 78%;
+  background: hsla(215, 20%, 58%, 0.5);
+  border-radius: 0 0 3px 3px;
+  transition: height 0.25s ease;
+}
+
+.ov-flow-bar-early.only-out {
+  border-radius: 0 0 3px 3px;
+}
+
+.ov-flow-col:hover .ov-flow-bar-in,
+.ov-flow-col:hover .ov-flow-bar-early,
+.ov-flow-col:hover .ov-flow-bar-natural {
+  filter: brightness(1.15);
+}
+
+.ov-flow-label {
+  margin-top: 5px;
+  font-size: 9.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  text-align: center;
+}
+
+[data-theme="light"] .ov-flow-dot.natural,
+[data-theme="light"] .ov-flow-bar-natural {
+  background: hsla(215, 18%, 48%, 0.42);
+}
+
+@media (max-width: 680px) {
+  .ov-flow-chart {
+    gap: 3px;
+  }
+  .ov-flow-col {
+    min-width: 20px;
+  }
+}
+
+
 
 
 
