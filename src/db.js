@@ -414,8 +414,12 @@ function recordPollResult({
 
   // Deduplicate listeners by (IP + Player / User-Agent):
   // Same IP and player/agent count as 1 listener, unless separate players/agents.
+  // Snapshots ALWAYS exclude Station Admin ("Me"), while listener_sessions records all
+  // connections so the Admin's own Listener Dossier shows accurate personal session history
+  // (every analytics query independently excludes ADMIN_IP_SUBQUERY).
   const deduplicatedListeners = deduplicateListenersByDevice(nonAdminListeners);
   const deduplicatedHumanListeners = deduplicateListenersByDevice(humanListeners);
+  const allDeduplicatedForSessions = deduplicateListenersByDevice(enrichedListeners);
 
   const listenerCount = deduplicatedListeners.length;
   const humanCount = deduplicatedHumanListeners.length;
@@ -453,6 +457,7 @@ function recordPollResult({
     .all(sourceMode);
   const prevMap = new Map(prevActiveRows.map(r => [r.session_key, r]));
   const currentKeys = new Set();
+  const adminIpsSet = getAdminIpsSet();
 
   const RECONNECT_GRACE_MS = 180 * 1000; // 3-minute grace window for seamless session stitching
   const activeDeviceMap = new Map();
@@ -471,7 +476,7 @@ function recordPollResult({
     LIMIT 1
   `);
 
-  for (const client of deduplicatedListeners) {
+  for (const client of allDeduplicatedForSessions) {
     const devKey = `${client.ip}|${client.ua.player}`;
     let sessionKey = null;
     let firstSeen = null;
@@ -534,7 +539,7 @@ function recordPollResult({
       trackProgressSec || 0
     );
 
-    if (client.isBot) {
+    if (client.isBot && !client.isAdmin) {
       try {
         db.prepare(`
           INSERT INTO bot_ips (ip, reason, created_at)
@@ -544,7 +549,7 @@ function recordPollResult({
       } catch (_) {}
     }
 
-    if (isNewSession && prevActiveRows.length > 0) {
+    if (isNewSession && prevActiveRows.length > 0 && !client.isAdmin && !adminIpsSet.has(client.ip)) {
       insertEventStmt.run(
         now,
         'join',
@@ -571,18 +576,20 @@ function recordPollResult({
     if (!currentKeys.has(key)) {
       const exitTrack = currentTrack || lastTrack || '';
       markInactiveStmt.run(now, exitTrack, exitTrack, trackProgressSec || 0, trackProgressSec || 0, key);
-      const progressLabel = trackProgressSec > 0 ? ` at ${formatDurationClock(trackProgressSec)}` : '';
-      insertEventStmt.run(
-        now,
-        'leave',
-        prev.ip,
-        prev.country_code,
-        prev.city,
-        prev.player,
-        prev.duration_seconds,
-        `Disconnected after ${formatDurationShort(prev.duration_seconds)}${exitTrack ? ` (Track: ${exitTrack}${progressLabel})` : ''}`,
-        mount
-      );
+      if (!adminIpsSet.has(prev.ip)) {
+        const progressLabel = trackProgressSec > 0 ? ` at ${formatDurationClock(trackProgressSec)}` : '';
+        insertEventStmt.run(
+          now,
+          'leave',
+          prev.ip,
+          prev.country_code,
+          prev.city,
+          prev.player,
+          prev.duration_seconds,
+          `Disconnected after ${formatDurationShort(prev.duration_seconds)}${exitTrack ? ` (Track: ${exitTrack}${progressLabel})` : ''}`,
+          mount
+        );
+      }
     }
   }
 

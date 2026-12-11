@@ -5018,7 +5018,33 @@
 
       const { geo = {}, activeConnections = [], history = {}, friendlyName, linkedIps: topLinkedIps, linkedIpDetails: topLinkedDetails, currentTrack: liveTrack, currentTrackProgressSec: liveTrackProgressSec } = data;
       const sum = history?.summary || {};
-      const sessions = history?.sessions || [];
+      const rawSessions = history?.sessions || [];
+      const activeDbKeys = new Set(
+        rawSessions
+          .filter(s => Number(s.is_active) === 1)
+          .map(s => `${s.ip}|${String(s.player || '').toLowerCase()}`)
+      );
+      const synthesizedLiveSessions = (activeConnections || [])
+        .filter(c => !activeDbKeys.has(`${c.ip}|${String(c.ua?.player || '').toLowerCase()}`))
+        .map(c => {
+          const dur = Math.max(0, Number(c.connectedSeconds) || 0);
+          const nowMs = Date.now();
+          return {
+            ip: c.ip,
+            player: c.ua?.player || 'Audio Client',
+            os: c.ua?.os || 'Unknown',
+            user_agent: c.userAgent || '',
+            duration_seconds: dur,
+            first_seen: nowMs - dur * 1000,
+            last_seen: nowMs,
+            joined_at: nowMs - dur * 1000,
+            left_at: null,
+            is_active: 1,
+            last_track: liveTrack || dashboardState?.stream?.title || '',
+            last_track_progress_sec: Number(liveTrackProgressSec || 0),
+          };
+        });
+      const sessions = [...synthesizedLiveSessions, ...rawSessions];
       const currentName = friendlyName || history?.friendlyName || '';
       const linkedIps = Array.isArray(topLinkedIps) && topLinkedIps.length > 0
         ? topLinkedIps
@@ -5118,7 +5144,7 @@
             isMeAdmin
               ? `<div style="font-size:11.5px;color:hsl(210,100%,75%);display:flex;align-items:center;gap:6px;margin-top:2px;background:hsla(210,100%,60%,0.1);padding:5px 10px;border-radius:4px;border:1px solid hsla(210,100%,60%,0.25)">
                   <span>👑</span>
-                  <span><strong>Station Admin IP ("Me"):</strong> Ignored in Detractor Songs and Track Drop-Outs.</span>
+                  <span><strong>Station Admin IP ("Me"):</strong> Sessions are recorded in your personal dossier below, but excluded from all station audience analytics.</span>
                  </div>`
               : `<div style="font-size:11px;color:var(--text-muted);margin-top:1px">Tip: Tagging multiple IPs with the same name (e.g. <code>Finu</code>) merges all their sessions, ranks &amp; Top 10 habits under that tag. Name your own IP <code>Me</code> to exclude it.</div>`
           }
@@ -5129,7 +5155,7 @@
         <div style="background:var(--bg-elevated);padding:10px 14px;border-radius:8px;border:1px solid var(--border-subtle);display:flex;flex-direction:column;gap:6px">
           <div style="display:flex;align-items:center;justify-content:space-between">
             <span style="font-size:11px;font-weight:700;color:var(--text-muted);letter-spacing:0.04em">LISTENER BADGES &amp; LOYALTY PROFILE</span>
-            <span style="font-size:11.5px;color:var(--accent-amber);font-weight:600">${sum.all_time_rank ? `🌟 Rank #${sum.all_time_rank} Station-Wide` : 'Station Visitor'}</span>
+            <span style="font-size:11.5px;color:var(--accent-amber);font-weight:600">${sum.all_time_rank ? `🌟 Rank #${sum.all_time_rank} Station-Wide` : (isMeAdmin ? 'Station Operator' : 'Station Visitor')}</span>
           </div>
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
             ${renderListenerBadgesHtml(dossierBadges, 5)}
@@ -5140,7 +5166,13 @@
           <div>
             <div style="font-size:11px;font-weight:700;color:var(--text-muted);letter-spacing:0.04em">BOT / RIPPER CLASSIFICATION</div>
             <div style="font-size:12.5px;margin-top:2px">
-              ${isBot ? '<span style="color:var(--accent-crimson);font-weight:700">🤖 Flagged as Bot / Ripper</span> — Excluded from Top 5 Returning Listeners' : '<span style="color:var(--accent-emerald);font-weight:600">👤 Standard Listener</span> — Included in listener analytics'}
+              ${
+                isBot
+                  ? '<span style="color:var(--accent-crimson);font-weight:700">🤖 Flagged as Bot / Ripper</span> — Excluded from station analytics'
+                  : (isMeAdmin
+                    ? '<span style="color:var(--accent-cyan);font-weight:600">👑 Station Admin ("Me")</span> — Excluded from station audience analytics'
+                    : '<span style="color:var(--accent-emerald);font-weight:600">👤 Standard Listener</span> — Included in listener analytics')
+              }
             </div>
           </div>
           <button type="button" id="modalToggleBotBtn" class="btn ${isBot ? 'btn-warning-ghost' : 'btn'}" style="white-space:nowrap;padding:5px 12px">
