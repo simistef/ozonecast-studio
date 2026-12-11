@@ -1440,6 +1440,7 @@ app.get('/api/v1', (req, res) => {
   res.json({
     ...getV1Envelope(cfg),
     description: 'Read-only External Insights REST API for OzoneCast Studio (Home Assistant, n8n, Grafana, Stream Deck, scripts & AI tools).',
+    readmeUrl: `${baseUrl}/readme`,
     authentication: {
       methods: [
         'Header: X-API-Key: <apiKey>',
@@ -1518,6 +1519,16 @@ app.get('/api/v1', (req, res) => {
       },
     ],
   });
+});
+
+// 1b. Markdown API README served directly from the container
+app.get('/api/v1/readme', (_req, res) => {
+  const readmePath = path.join(__dirname, 'API.md');
+  if (!fs.existsSync(readmePath)) {
+    return res.status(404).json({ ok: false, error: 'API.md not found' });
+  }
+  res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+  return res.send(fs.readFileSync(readmePath, 'utf8'));
 });
 
 // 2. Compact all-in-one executive summary

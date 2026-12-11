@@ -8,6 +8,7 @@ RUN npm install --omit=dev && npm cache clean --force
 
 # Copy application source and frontend assets
 COPY server.js ./
+COPY API.md ./
 COPY src ./src
 COPY public ./public
 

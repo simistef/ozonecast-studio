@@ -44,3 +44,13 @@ http://<YOUR-SYNOLOGY-NAS-IP>:3080
 - **Live Polling**: The container automatically polls `https://live.ozone.fm:8443/admin/listclients.xsl?mount=/listen` every 10 seconds (`SOURCE_MODE=live`).
 - **Persistent SQLite History**: All historical listener counts, 24-hour/all-time peaks, and per-IP session logs are saved to `/volume1/docker/ozonecast/data/ozonecast.sqlite`.
 - **Optional HTTPS Reverse Proxy**: In Synology DSM, go to **Control Panel → Login Portal → Advanced → Reverse Proxy** to map a custom subdomain (e.g. `https://stats.ozone.fm`) to `http://localhost:3080`.
+
+---
+
+## External Insights REST API (`/api/v1`)
+
+Pull live & historical station insights into **Home Assistant**, **n8n**, **Grafana**, **Stream Deck**, scripts, or AI tools via the read-only JSON REST API.
+
+- Click the **`API`** button in the dashboard top bar to view/copy/rotate your API key and test `/api/v1/summary`.
+- Full endpoint reference, parameters, and integration examples: **[`API.md`](./API.md)** (also served live at `GET /api/v1/readme`).
+
