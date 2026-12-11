@@ -1,5 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 const { parseUserAgent, deduplicateListenersByDevice } = require('./parser');
 
@@ -221,6 +222,9 @@ const DEFAULT_CONFIG = {
   returningExcludeBots: process.env.RETURNING_EXCLUDE_BOTS !== 'false',
   returningSortBy: process.env.RETURNING_SORT_BY || 'total_time',
   requireDashboardAuth: process.env.REQUIRE_DASHBOARD_AUTH !== 'false',
+  apiEnabled: process.env.API_ENABLED !== 'false',
+  apiKey: process.env.API_KEY || '',
+  apiCorsOrigin: process.env.API_CORS_ORIGIN || '*',
 };
 
 function getConfig() {
@@ -249,6 +253,29 @@ function updateConfig(partial) {
     }
   }
   return next;
+}
+
+function generateApiKeyValue() {
+  return `oz_${crypto.randomBytes(24).toString('hex')}`;
+}
+
+function ensureApiKey() {
+  if (process.env.API_KEY && process.env.API_KEY.trim()) {
+    return process.env.API_KEY.trim();
+  }
+  const cfg = getConfig();
+  if (typeof cfg.apiKey === 'string' && cfg.apiKey.trim().length >= 16) {
+    return cfg.apiKey.trim();
+  }
+  const fresh = generateApiKeyValue();
+  updateConfig({ apiKey: fresh });
+  return fresh;
+}
+
+function regenerateApiKey() {
+  const fresh = generateApiKeyValue();
+  updateConfig({ apiKey: fresh });
+  return fresh;
 }
 
 // Ensure human_count and human_unique_ips columns exist on existing databases
@@ -6726,6 +6753,8 @@ module.exports = {
   db,
   getConfig,
   updateConfig,
+  ensureApiKey,
+  regenerateApiKey,
   recordPollResult,
   getHistoricalSeries,
   getHistoricalTrackChanges,

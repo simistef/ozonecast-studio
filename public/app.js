@@ -6277,6 +6277,209 @@
       await fetchDashboard();
     });
 
+    // External Insights REST API (/api/v1) Modal
+    const apiBackdrop = document.getElementById('apiModalBackdrop');
+    const apiKeyInput = document.getElementById('apiKeyInput');
+    const apiCurlPreview = document.getElementById('apiCurlPreview');
+    const apiLiveTestOutput = document.getElementById('apiLiveTestOutput');
+    const apiEndpointsList = document.getElementById('apiEndpointsList');
+    const apiEnabledToggle = document.getElementById('apiEnabledToggle');
+    const apiEnabledLabel = document.getElementById('apiEnabledLabel');
+    const apiKeyEnvBadge = document.getElementById('apiKeyEnvBadge');
+    const regenerateApiKeyBtn = document.getElementById('regenerateApiKeyBtn');
+    let currentApiKey = '';
+    let apiKeyVisible = false;
+
+    async function copyTextSafe(text) {
+      if (navigator.clipboard && window.isSecureContext) {
+        try {
+          await navigator.clipboard.writeText(text);
+          return true;
+        } catch (_) {}
+      }
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        ta.style.left = '-9999px';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        const ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        return ok;
+      } catch (_) {
+        return false;
+      }
+    }
+
+    const API_V1_CATALOG = [
+      { path: '/api/v1/summary?range=24h', label: 'All-in-One Digest', desc: 'Live count, track, 24h/7d listeners, connections, drop-ins/outs, rotation score, top recs, songs, countries & players' },
+      { path: '/api/v1/live', label: 'Live Stream & Listeners', desc: 'Current track, bitrate, human/bot counts, and deduplicated active listeners with tags, geo & players' },
+      { path: '/api/v1/overview?range=24h', label: 'Overview Intelligence', desc: 'Audience Volume & Flow pulse, period deltas, flowSeries, Promote vs. Cut songs/artists, dayparts & spins' },
+      { path: '/api/v1/origin?range=7d', label: 'Origin & Markets', desc: 'Home vs. International TLH, stickiest/highest-bounce markets, regional clocks, top countries & cities' },
+      { path: '/api/v1/players?range=7d', label: 'Granular Players', desc: 'Listening contexts, access channels, top players, device models, raw User-Agents, top IPs & Cloud/DC share' },
+      { path: '/api/v1/detractors?range=24h&limit=20', label: 'Detractor Songs', desc: 'Tune-out song leaderboard, summary KPIs & ignored placeholder titles' },
+      { path: '/api/v1/schedule?day=all', label: 'Time-of-Day Schedule', desc: '24-hour audience curve & dayparts (all, weekdays, weekend, mon..sun)' },
+      { path: '/api/v1/history?range=24h', label: 'Time-Series History', desc: 'Listener count snapshots & track changes for Grafana or custom charts' },
+      { path: '/api/v1/listeners/top?range=7d', label: 'Top Listeners & Retention', desc: 'Top 10 listener habits, Top returning listeners & 24h new listener retention' },
+      { path: '/api/v1/listeners/<ip>', label: 'Listener Dossier', desc: 'Merged tag IPs, geo/ISP, live state & session history with joined_at / left_at timestamps', samplePath: '/api/v1/listeners/86.126.145.50' },
+      { path: '/api/v1/bots?range=24h', label: 'Bots & Exclusion Rules', desc: 'Detected bots/rippers grouped by category & custom bot User-Agent rules' },
+    ];
+
+    function renderApiModalState() {
+      const origin = window.location.origin;
+      const shownKey = apiKeyVisible ? currentApiKey : (currentApiKey ? `${currentApiKey.slice(0, 7)}••••••••••••${currentApiKey.slice(-4)}` : '—');
+      if (apiKeyInput) {
+        apiKeyInput.type = apiKeyVisible ? 'text' : 'password';
+        apiKeyInput.value = currentApiKey || '';
+      }
+      const visBtn = document.getElementById('toggleApiKeyVisBtn');
+      if (visBtn) visBtn.textContent = apiKeyVisible ? 'Hide' : 'Show';
+
+      if (apiCurlPreview) {
+        apiCurlPreview.textContent = `curl -sS -H "X-API-Key: ${shownKey}" \\\n  "${origin}/api/v1/summary?range=24h"`;
+      }
+
+      if (apiEnabledLabel && apiEnabledToggle) {
+        apiEnabledLabel.textContent = apiEnabledToggle.checked ? 'API Active' : 'API Disabled';
+      }
+
+      if (apiEndpointsList) {
+        apiEndpointsList.innerHTML = API_V1_CATALOG.map((ep, idx) => `
+          <div class="api-ep-row">
+            <div class="api-ep-main">
+              <div class="api-ep-top">
+                <span class="api-method-badge mono">GET</span>
+                <code class="api-ep-path mono">${escapeHtml(ep.path)}</code>
+                <span class="api-ep-label">${escapeHtml(ep.label)}</span>
+              </div>
+              <div class="api-ep-desc">${escapeHtml(ep.desc)}</div>
+            </div>
+            <div class="api-ep-actions">
+              <button type="button" class="btn api-sm-btn api-copy-ep-btn" data-ep-idx="${idx}" title="Copy full URL with ?apiKey= parameter">Copy URL</button>
+            </div>
+          </div>
+        `).join('');
+
+        apiEndpointsList.querySelectorAll('.api-copy-ep-btn').forEach(btn => {
+          btn.addEventListener('click', async () => {
+            const idx = Number(btn.getAttribute('data-ep-idx'));
+            const ep = API_V1_CATALOG[idx];
+            if (!ep) return;
+            const targetPath = ep.samplePath || ep.path;
+            const sep = targetPath.includes('?') ? '&' : '?';
+            const fullUrl = `${window.location.origin}${targetPath}${currentApiKey ? `${sep}apiKey=${encodeURIComponent(currentApiKey)}` : ''}`;
+            const ok = await copyTextSafe(fullUrl);
+            showToast(ok ? `Copied ${ep.label} URL` : 'Copy failed — select manually');
+          });
+        });
+      }
+    }
+
+    async function openApiModal() {
+      if (!apiBackdrop) return;
+      apiLiveTestOutput?.classList.add('hidden');
+      apiKeyVisible = false;
+      try {
+        const res = await fetch('/api/config');
+        const data = await res.json();
+        if (data.ok && data.config) {
+          currentApiKey = data.config.apiKey || '';
+          if (apiEnabledToggle) apiEnabledToggle.checked = data.config.apiEnabled !== false;
+          const pinnedByEnv = Boolean(data.apiKeyManagedByEnv);
+          apiKeyEnvBadge?.classList.toggle('hidden', !pinnedByEnv);
+          if (regenerateApiKeyBtn) regenerateApiKeyBtn.disabled = pinnedByEnv;
+        }
+      } catch (err) {
+        console.error('Failed to load API config:', err);
+      }
+      renderApiModalState();
+      apiBackdrop.classList.remove('hidden');
+    }
+
+    const closeApiModal = () => apiBackdrop?.classList.add('hidden');
+    document.getElementById('openApiModalBtn')?.addEventListener('click', openApiModal);
+    document.getElementById('closeApiModalBtn')?.addEventListener('click', closeApiModal);
+    document.getElementById('closeApiModalFooterBtn')?.addEventListener('click', closeApiModal);
+    apiBackdrop?.addEventListener('click', e => {
+      if (e.target === apiBackdrop) closeApiModal();
+    });
+
+    document.getElementById('toggleApiKeyVisBtn')?.addEventListener('click', () => {
+      apiKeyVisible = !apiKeyVisible;
+      renderApiModalState();
+    });
+
+    document.getElementById('copyApiKeyBtn')?.addEventListener('click', async () => {
+      if (!currentApiKey) return;
+      const ok = await copyTextSafe(currentApiKey);
+      showToast(ok ? 'API Key copied to clipboard' : 'Copy failed — click Show to copy manually');
+    });
+
+    document.getElementById('copyApiCurlBtn')?.addEventListener('click', async () => {
+      const origin = window.location.origin;
+      const cmd = `curl -sS -H "X-API-Key: ${currentApiKey}" "${origin}/api/v1/summary?range=24h"`;
+      const ok = await copyTextSafe(cmd);
+      showToast(ok ? 'curl command copied to clipboard' : 'Copy failed');
+    });
+
+    regenerateApiKeyBtn?.addEventListener('click', async () => {
+      if (!confirm('Generate a brand-new API key? Any external tools using the old key will stop authenticating until updated.')) {
+        return;
+      }
+      try {
+        const res = await fetch('/api/config/regenerate-api-key', { method: 'POST' });
+        const data = await res.json();
+        if (!data.ok) {
+          showToast(data.error || 'Could not rotate API key');
+          return;
+        }
+        currentApiKey = data.apiKey;
+        apiKeyVisible = true;
+        renderApiModalState();
+        showToast('New read-only API key generated');
+      } catch (_) {
+        showToast('Failed to rotate API key');
+      }
+    });
+
+    apiEnabledToggle?.addEventListener('change', async () => {
+      const nextEnabled = apiEnabledToggle.checked;
+      renderApiModalState();
+      try {
+        const res = await fetch('/api/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ apiEnabled: nextEnabled }),
+        });
+        const data = await res.json();
+        if (data.ok) {
+          showToast(nextEnabled ? 'External Insights API enabled' : 'External Insights API disabled');
+        }
+      } catch (_) {
+        showToast('Failed to update API status');
+      }
+    });
+
+    document.getElementById('testApiSummaryBtn')?.addEventListener('click', async () => {
+      if (!apiLiveTestOutput) return;
+      apiLiveTestOutput.classList.remove('hidden');
+      apiLiveTestOutput.textContent = 'Requesting GET /api/v1/summary?range=24h ...';
+      try {
+        const t0 = performance.now();
+        const res = await fetch('/api/v1/summary?range=24h', {
+          headers: currentApiKey ? { 'X-API-Key': currentApiKey } : {},
+        });
+        const ms = Math.round(performance.now() - t0);
+        const json = await res.json();
+        apiLiveTestOutput.textContent = `// HTTP ${res.status} (${ms}ms)\n${JSON.stringify(json, null, 2)}`;
+      } catch (err) {
+        apiLiveTestOutput.textContent = `Error: ${err.message}`;
+      }
+    });
+
     // Import XSL Modal
     const importBackdrop = document.getElementById('importModalBackdrop');
     const openImport = () => {
@@ -6794,10 +6997,15 @@
       });
     });
 
-    // More Sheet Settings & Import Actions
+    // More Sheet Settings, API & Import Actions
     document.getElementById('mobileSheetSettingsBtn')?.addEventListener('click', () => {
       closeMobileMoreSheet();
       document.getElementById('openSettingsModalBtn')?.click();
+    });
+
+    document.getElementById('mobileSheetApiBtn')?.addEventListener('click', () => {
+      closeMobileMoreSheet();
+      document.getElementById('openApiModalBtn')?.click();
     });
 
     document.getElementById('mobileSheetImportBtn')?.addEventListener('click', () => {

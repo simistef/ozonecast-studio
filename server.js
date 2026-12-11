@@ -7,6 +7,8 @@ const express = require('express');
 const {
   getConfig,
   updateConfig,
+  ensureApiKey,
+  regenerateApiKey,
   recordPollResult,
   getHistoricalSeries,
   getHistoricalTrackChanges,
@@ -61,14 +63,64 @@ function safeStringEqual(a, b) {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
+// Ensure a persistent read-only External Insights API key exists on startup
+ensureApiKey();
+
+function extractApiKey(req) {
+  const headerKey = req.headers['x-api-key'];
+  if (typeof headerKey === 'string' && headerKey.trim()) return headerKey.trim();
+
+  const authHeader = req.headers.authorization || '';
+  if (authHeader.startsWith('Bearer ')) {
+    const token = authHeader.slice(7).trim();
+    if (token) return token;
+  }
+
+  const queryKey = req.query?.apiKey || req.query?.api_key;
+  if (typeof queryKey === 'string' && queryKey.trim()) return queryKey.trim();
+
+  return '';
+}
+
+function isExternalV1Path(reqPath) {
+  return reqPath === '/api/v1' || reqPath.startsWith('/api/v1/');
+}
+
 // Docker healthcheck endpoint (unauthenticated)
 app.get(['/api/health', '/api/healthz'], (_req, res) => {
   res.json({ ok: true, status: 'healthy' });
 });
 
-// Protect dashboard & API with the same username and password as Icecast Admin
+// Protect dashboard & API:
+// - Dashboard & mutating admin routes use Icecast Admin HTTP Basic Auth
+// - Read-only External Insights API (/api/v1/*) accepts X-API-Key, Authorization: Bearer, ?apiKey=, or Basic Auth + CORS
 app.use((req, res, next) => {
   const cfg = getConfig();
+  const isV1 = isExternalV1Path(req.path);
+
+  if (isV1) {
+    const corsOrigin = (typeof cfg.apiCorsOrigin === 'string' && cfg.apiCorsOrigin.trim()) ? cfg.apiCorsOrigin.trim() : '*';
+    res.setHeader('Access-Control-Allow-Origin', corsOrigin);
+    res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Authorization, X-API-Key, Content-Type');
+    res.setHeader('X-API-Version', '1');
+    if (req.method === 'OPTIONS') {
+      return res.status(204).end();
+    }
+    if (cfg.apiEnabled === false) {
+      return res.status(403).json({
+        ok: false,
+        error: 'External Insights API is disabled in OzoneCast Studio settings.',
+      });
+    }
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      return res.status(405).json({
+        ok: false,
+        error: 'External Insights API (/api/v1) is read-only. Use GET requests.',
+      });
+    }
+  }
+
   if (cfg.requireDashboardAuth === false) return next();
 
   const expectedUser = cfg.username || 'admin';
@@ -82,9 +134,25 @@ app.use((req, res, next) => {
       const user = decoded.slice(0, sepIdx);
       const pass = decoded.slice(sepIdx + 1);
       if (safeStringEqual(user, expectedUser) && safeStringEqual(pass, expectedPass)) {
+        req.authMode = 'admin';
         return next();
       }
     }
+  }
+
+  // Read-only API Key auth strictly scoped to GET /api/v1/* (never exposes /api/config or mutating actions)
+  if (isV1 && (req.method === 'GET' || req.method === 'HEAD')) {
+    const providedKey = extractApiKey(req);
+    const expectedKey = ensureApiKey();
+    if (providedKey && expectedKey && safeStringEqual(providedKey, expectedKey)) {
+      req.authMode = 'api_key';
+      return next();
+    }
+    return res.status(401).json({
+      ok: false,
+      error: 'Unauthorized',
+      hint: 'Provide X-API-Key header, Authorization: Bearer <apiKey>, ?apiKey=<apiKey>, or HTTP Basic Auth.',
+    });
   }
 
   res.setHeader('WWW-Authenticate', 'Basic realm="OzoneCast Studio - OZONE.FM Admin"');
@@ -1135,9 +1203,11 @@ app.post('/api/import-snapshot', (req, res) => {
 // API: Get & Update Server Connection Config
 app.get('/api/config', (req, res) => {
   const cfg = getConfig();
+  const apiKey = ensureApiKey();
   res.json({
     ok: true,
-    config: cfg,
+    config: { ...cfg, apiKey },
+    apiKeyManagedByEnv: Boolean(process.env.API_KEY && process.env.API_KEY.trim()),
   });
 });
 
@@ -1183,18 +1253,38 @@ app.post('/api/config', async (req, res) => {
   if (typeof body.requireDashboardAuth === 'boolean') {
     allowed.requireDashboardAuth = body.requireDashboardAuth;
   }
+  if (typeof body.apiEnabled === 'boolean') {
+    allowed.apiEnabled = body.apiEnabled;
+  }
+  if (typeof body.apiCorsOrigin === 'string' && body.apiCorsOrigin.trim()) {
+    allowed.apiCorsOrigin = body.apiCorsOrigin.trim();
+  }
 
   const updated = updateConfig(allowed);
+  const apiKey = ensureApiKey();
   schedulePoller();
   await executePollCycle(allowed.sourceMode === 'live');
 
   res.json({
     ok: true,
-    config: updated,
+    config: { ...updated, apiKey },
+    apiKeyManagedByEnv: Boolean(process.env.API_KEY && process.env.API_KEY.trim()),
     connectionStatus: latestState.connectionStatus,
     activeSourceMode: latestState.activeSourceMode,
     error: latestState.lastConnectionError,
   });
+});
+
+// API: Regenerate persistent read-only External Insights API key (Admin Basic Auth only)
+app.post('/api/config/regenerate-api-key', (_req, res) => {
+  if (process.env.API_KEY && process.env.API_KEY.trim()) {
+    return res.status(400).json({
+      ok: false,
+      error: 'API_KEY is pinned via environment variable. Update API_KEY in docker-compose.yml to change it.',
+    });
+  }
+  const apiKey = regenerateApiKey();
+  res.json({ ok: true, apiKey });
 });
 
 // API: Test direct connection to Icecast endpoint
@@ -1221,6 +1311,581 @@ app.post('/api/test-connection', async (req, res) => {
       latencyMs: Date.now() - t0,
       error: err.message,
     });
+  }
+});
+
+// =========================================================================
+// External Insights REST API (/api/v1/*) — Read-Only, Tool-Friendly JSON
+// =========================================================================
+const V1_RANGE_SHORTHANDS = {
+  '1h': 60,
+  '6h': 360,
+  '12h': 720,
+  '24h': 1440,
+  '1d': 1440,
+  '7d': 10080,
+  '1w': 10080,
+  '30d': 43200,
+  'all': 0,
+};
+
+function parseV1Range(raw, defaultMinutes = 1440, allowedMinutes = null) {
+  if (raw === undefined || raw === null || raw === '') return defaultMinutes;
+  const normalized = String(raw).trim().toLowerCase();
+  let minutes = null;
+  if (Object.prototype.hasOwnProperty.call(V1_RANGE_SHORTHANDS, normalized)) {
+    minutes = V1_RANGE_SHORTHANDS[normalized];
+  } else {
+    const num = parseInt(normalized, 10);
+    if (Number.isFinite(num) && num >= 0) minutes = num;
+  }
+  if (minutes === null) return defaultMinutes;
+  if (Array.isArray(allowedMinutes) && allowedMinutes.length > 0 && !allowedMinutes.includes(minutes)) {
+    return defaultMinutes;
+  }
+  return minutes;
+}
+
+function formatV1RangeLabel(rangeMinutes) {
+  if (rangeMinutes === 0) return 'all';
+  if (rangeMinutes === 60) return '1h';
+  if (rangeMinutes === 360) return '6h';
+  if (rangeMinutes === 720) return '12h';
+  if (rangeMinutes === 1440) return '24h';
+  if (rangeMinutes === 10080) return '7d';
+  if (rangeMinutes === 43200) return '30d';
+  return `${rangeMinutes}m`;
+}
+
+function parseV1ExcludeBots(raw) {
+  if (raw === undefined || raw === null || raw === '') return true;
+  const s = String(raw).trim().toLowerCase();
+  return s !== '0' && s !== 'false' && s !== 'no';
+}
+
+function getV1SourceMode(req) {
+  const rawMode = req.query?.mode || latestState.activeSourceMode || 'live';
+  return rawMode === 'imported' ? 'live' : rawMode;
+}
+
+function getV1Envelope(cfg) {
+  return {
+    ok: true,
+    apiVersion: '1',
+    generatedAt: new Date().toISOString(),
+    station: cfg.stationName || latestState.sourceMeta?.serverName || 'OZONE.FM',
+    mount: latestState.mount || cfg.mount || '/listen',
+    sourceMode: latestState.activeSourceMode || 'live',
+  };
+}
+
+function buildLiveSnapshotData(excludeBots) {
+  const ipAliases = getIpAliasesMap();
+  const adminIps = getAdminIpsSet();
+  const allListeners = latestState.listeners || [];
+  const nonAdminListeners = allListeners.filter(l => !adminIps.has(l.ip));
+  const humanListeners = nonAdminListeners.filter(l => !l.isBot);
+  const botListeners = nonAdminListeners.filter(l => l.isBot);
+  const deduplicatedHuman = deduplicateListenersByDevice(humanListeners);
+  const deduplicatedAll = deduplicateListenersByDevice(nonAdminListeners);
+  const activePool = excludeBots ? deduplicatedHuman : deduplicatedAll;
+
+  const nowMs = Date.now();
+  const listeners = activePool.map(l => {
+    const parsed = l.ua || parseUserAgent(l.userAgent || '');
+    const connectedSec = Number(l.connectedSeconds) || 0;
+    return {
+      ip: l.ip,
+      tag: ipAliases[l.ip]?.friendlyName || null,
+      isBot: Boolean(l.isBot),
+      connectedSeconds: connectedSec,
+      joinedAt: new Date(nowMs - connectedSec * 1000).toISOString(),
+      activeStreams: l.streamCount || 1,
+      geo: {
+        countryCode: l.geo?.countryCode || 'UN',
+        countryName: l.geo?.countryName || 'Unknown',
+        city: l.geo?.city || null,
+        isp: l.geo?.isp || null,
+      },
+      player: {
+        name: parsed.player || 'Other',
+        version: parsed.playerVersion || null,
+        channel: parsed.channel || parsed.category || 'Other',
+        category: parsed.category || 'Other',
+        device: parsed.deviceModel || parsed.formFactor || 'Unknown',
+        os: parsed.os || 'Unknown',
+        context: parsed.context || null,
+        rawUserAgent: l.userAgent || parsed.raw || '',
+      },
+    };
+  });
+
+  return {
+    humanListenersCount: deduplicatedHuman.length,
+    humanStreamsCount: humanListeners.length,
+    botListenersCount: botListeners.length,
+    activeListenersCount: activePool.length,
+    activeStreamsCount: excludeBots ? humanListeners.length : nonAdminListeners.length,
+    listeners,
+  };
+}
+
+// 1. Self-documenting API index
+app.get('/api/v1', (req, res) => {
+  const cfg = getConfig();
+  const proto = req.headers['x-forwarded-proto'] || req.protocol || 'http';
+  const host = req.get('host') || `localhost:${PORT}`;
+  const baseUrl = `${proto}://${host}/api/v1`;
+
+  res.json({
+    ...getV1Envelope(cfg),
+    description: 'Read-only External Insights REST API for OzoneCast Studio (Home Assistant, n8n, Grafana, Stream Deck, scripts & AI tools).',
+    authentication: {
+      methods: [
+        'Header: X-API-Key: <apiKey>',
+        'Header: Authorization: Bearer <apiKey>',
+        'Query: ?apiKey=<apiKey>',
+        'HTTP Basic Auth (Icecast Admin credentials)',
+      ],
+      readOnly: true,
+    },
+    endpoints: [
+      {
+        path: '/api/v1/summary',
+        url: `${baseUrl}/summary?range=24h`,
+        description: 'Compact all-in-one digest: live count, current track, 24h/7d volume & flow pulse, rotation health, top recommendations, top songs, top countries, and top players.',
+        params: { range: '24h | 7d (default 24h)', excludeBots: '1 | 0 (default 1)' },
+      },
+      {
+        path: '/api/v1/live',
+        url: `${baseUrl}/live`,
+        description: 'Real-time stream metadata, human/bot listener counts, and deduplicated active listeners with tags, geo, and granular player info.',
+        params: { excludeBots: '1 | 0 (default 1)' },
+      },
+      {
+        path: '/api/v1/overview',
+        url: `${baseUrl}/overview?range=24h`,
+        description: 'Audience Volume & Flow pulse (listeners, connections, drop-ins, drop-outs, period deltas, flowSeries) plus rotation KPIs, recommendations, Promote vs. Cut songs/artists, dayparts, and recent spins.',
+        params: { range: '24h | 7d (default 24h)', excludeBots: '1 | 0 (default 1)' },
+      },
+      {
+        path: '/api/v1/origin',
+        url: `${baseUrl}/origin?range=7d`,
+        description: 'Geo-rotation intelligence: Home vs. International TLH, stickiest & highest-bounce markets, off-peak anchor, broadcast clocks by region, top countries, and cities.',
+        params: { range: '24h | 7d | all (default 7d)', excludeBots: '1 | 0 (default 1)' },
+      },
+      {
+        path: '/api/v1/players',
+        url: `${baseUrl}/players?range=7d`,
+        description: 'Granular player, listening context, access channel, device model, and raw User-Agent intelligence (including top IPs & Cloud/DC share).',
+        params: { range: '24h | 7d | all (default 7d)', excludeBots: '1 | 0 (default 1)' },
+      },
+      {
+        path: '/api/v1/detractors',
+        url: `${baseUrl}/detractors?range=24h&limit=20`,
+        description: 'Detractor songs tune-out leaderboard, summary metrics, and ignored placeholder titles.',
+        params: { range: '24h | 7d | all (default 24h)', limit: '1..50 (default 20)', excludeBots: '1 | 0 (default 1)' },
+      },
+      {
+        path: '/api/v1/schedule',
+        url: `${baseUrl}/schedule?day=all`,
+        description: 'Time-of-day 24-hour audience profile and daypart breakdown.',
+        params: { day: 'all | weekdays | weekend | mon..sun (default all)', excludeBots: '1 | 0 (default 1)' },
+      },
+      {
+        path: '/api/v1/history',
+        url: `${baseUrl}/history?range=24h`,
+        description: 'Historical listener time-series snapshots and track change markers (ideal for Grafana / charting).',
+        params: { range: '1h | 6h | 24h | 7d | all (default 24h)', excludeBots: '1 | 0 (default 1)' },
+      },
+      {
+        path: '/api/v1/listeners/top',
+        url: `${baseUrl}/listeners/top?range=7d`,
+        description: 'Top listener habits, Top 5 returning listeners, and 24h new listener retention breakdown.',
+        params: { range: '24h | 7d | 30d | all (default 7d)', sortBy: 'total_time | sessions', limit: '1..25 (default 10)' },
+      },
+      {
+        path: '/api/v1/listeners/:ip',
+        url: `${baseUrl}/listeners/<ip>`,
+        description: 'Listener Dossier: merged tag IPs, geolocation & ISP, live connection state, cumulative stats, and session timeline with joined_at / left_at timestamps.',
+        params: {},
+      },
+      {
+        path: '/api/v1/bots',
+        url: `${baseUrl}/bots?range=24h`,
+        description: 'Detected bots, probes & rippers grouped by category plus custom bot User-Agent exclusion rules.',
+        params: { range: '24h | 7d (default 24h)' },
+      },
+    ],
+  });
+});
+
+// 2. Compact all-in-one executive summary
+app.get('/api/v1/summary', (req, res) => {
+  try {
+    const cfg = getConfig();
+    const excludeBots = parseV1ExcludeBots(req.query.excludeBots);
+    const rangeMinutes = parseV1Range(req.query.range, 1440, [1440, 10080]);
+    const mode = getV1SourceMode(req);
+
+    const live = buildLiveSnapshotData(excludeBots);
+    const stats = getAggregatedStats(mode, excludeBots);
+    const overview = getOverviewRotationIntelligence(rangeMinutes, mode, excludeBots);
+    const origin = getOriginRotationIntelligence(rangeMinutes, mode, excludeBots);
+    const players = getPlayerGranularIntelligence(rangeMinutes, mode, excludeBots);
+
+    const pulse = overview.pulse || {};
+    const kpis = overview.kpis || {};
+    const scorecard = overview.scorecard || {};
+
+    res.json({
+      ...getV1Envelope(cfg),
+      range: formatV1RangeLabel(rangeMinutes),
+      rangeMinutes,
+      excludeBots,
+      live: {
+        listeners: live.activeListenersCount,
+        humanListeners: live.humanListenersCount,
+        activeStreams: live.activeStreamsCount,
+        bots: live.botListenersCount,
+        currentTrack: latestState.sourceMeta?.title || '',
+        bitrate: latestState.sourceMeta?.bitrate || 0,
+        contentType: latestState.sourceMeta?.contentType || '',
+        streamStatus: latestState.connectionStatus,
+        peak24h: Math.max(stats.peak24h || 0, live.activeListenersCount),
+        peak7d: Math.max(stats.peak7d || stats.peak24h || 0, live.activeListenersCount),
+        allTimePeak: Math.max(stats.allTimePeak || 0, live.activeListenersCount),
+      },
+      volume: {
+        uniqueListeners: pulse.uniqueListeners ?? 0,
+        newListeners: pulse.newListeners ?? 0,
+        returningListeners: pulse.returningListeners ?? 0,
+        connections: pulse.connections ?? 0,
+        tlhHours: pulse.tlhHours ?? 0,
+        avgConnectionsPerListener: pulse.avgConnectionsPerListener ?? 0,
+        dropIns: pulse.dropIns ?? 0,
+        dropOuts: pulse.dropOuts ?? 0,
+        earlyDropOuts: pulse.earlyDropOuts ?? 0,
+        naturalDropOuts: pulse.naturalDropOuts ?? 0,
+        stillListening: pulse.stillListening ?? 0,
+        netFlow: pulse.netFlow ?? 0,
+        deltas: pulse.deltas || null,
+      },
+      rotation: {
+        healthScore: kpis.rotationHealthScore ?? 0,
+        hookRatePct: kpis.hookRatePct ?? 0,
+        newHookRatePct: kpis.newHookRatePct ?? 0,
+        medianStaySec: kpis.medianStaySec ?? 0,
+        avgStaySec: kpis.avgStaySec ?? 0,
+        returnRatePct: kpis.returnRatePct ?? 0,
+        totalSpins: kpis.totalSpins ?? 0,
+        crowdBuilderSpins: kpis.crowdBuilderSpins ?? 0,
+        heldSpins: kpis.heldSpins ?? 0,
+        tuneOutSpins: kpis.tuneOutSpins ?? 0,
+        biggestGrowthLever: kpis.biggestGrowthLever || null,
+      },
+      topRecommendations: (overview.recommendations || []).slice(0, 3).map(r => ({
+        severity: r.severity,
+        badge: r.badge,
+        title: r.title,
+        detail: r.detail,
+      })),
+      topSongs: {
+        promote: (scorecard.promoteSongs || []).slice(0, 3),
+        cut: (scorecard.cutSongs || []).slice(0, 3),
+      },
+      topCountries: (origin.markets || []).slice(0, 5).map(m => ({
+        countryCode: m.countryCode,
+        countryName: m.countryName,
+        tlhHours: m.tlhHours,
+        tlhSharePct: m.tlhSharePct,
+        uniqueListeners: m.uniqueListeners,
+        hookRatePct: m.hookRatePct,
+        avgStaySec: m.avgStaySec,
+      })),
+      topPlayers: (players.players || []).slice(0, 5).map(p => ({
+        player: p.player,
+        channel: p.channel,
+        tlhHours: p.tlhHours,
+        tlhSharePct: p.tlhSharePct,
+        uniqueListeners: p.uniqueListeners,
+        hookRatePct: p.hookRatePct,
+        avgStaySec: p.avgStaySec,
+      })),
+    });
+  } catch (err) {
+    console.error('Error in /api/v1/summary:', err);
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// 3. Real-time live snapshot
+app.get('/api/v1/live', (req, res) => {
+  try {
+    const cfg = getConfig();
+    const excludeBots = parseV1ExcludeBots(req.query.excludeBots);
+    const live = buildLiveSnapshotData(excludeBots);
+
+    res.json({
+      ...getV1Envelope(cfg),
+      excludeBots,
+      lastPollAt: latestState.lastUpdatedTs ? new Date(latestState.lastUpdatedTs).toISOString() : null,
+      connectionStatus: latestState.connectionStatus,
+      stream: {
+        title: latestState.sourceMeta?.title || '',
+        serverName: latestState.sourceMeta?.serverName || '',
+        bitrate: latestState.sourceMeta?.bitrate || 0,
+        samplerate: latestState.sourceMeta?.samplerate || 0,
+        channels: latestState.sourceMeta?.channels || 2,
+        contentType: latestState.sourceMeta?.contentType || '',
+        genre: latestState.sourceMeta?.genre || '',
+        listenUrl: latestState.sourceMeta?.listenUrl || '',
+        maxListeners: latestState.sourceMeta?.maxListeners || cfg.maxListenersCapacity || 500,
+      },
+      counts: {
+        activeListeners: live.activeListenersCount,
+        humanListeners: live.humanListenersCount,
+        humanStreams: live.humanStreamsCount,
+        botListeners: live.botListenersCount,
+        activeStreams: live.activeStreamsCount,
+      },
+      listeners: live.listeners,
+    });
+  } catch (err) {
+    console.error('Error in /api/v1/live:', err);
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// 4. Overview Audience Volume, Flow & Rotation Intelligence
+app.get('/api/v1/overview', (req, res) => {
+  try {
+    const cfg = getConfig();
+    const excludeBots = parseV1ExcludeBots(req.query.excludeBots);
+    const rangeMinutes = parseV1Range(req.query.range, 1440, [1440, 10080]);
+    const mode = getV1SourceMode(req);
+    const overview = getOverviewRotationIntelligence(rangeMinutes, mode, excludeBots);
+
+    res.json({
+      ...getV1Envelope(cfg),
+      range: formatV1RangeLabel(rangeMinutes),
+      rangeMinutes,
+      excludeBots,
+      ...overview,
+    });
+  } catch (err) {
+    console.error('Error in /api/v1/overview:', err);
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// 5. Origin Geo-Rotation Intelligence
+app.get('/api/v1/origin', (req, res) => {
+  try {
+    const cfg = getConfig();
+    const excludeBots = parseV1ExcludeBots(req.query.excludeBots);
+    const rangeMinutes = parseV1Range(req.query.range, 10080, [0, 1440, 10080]);
+    const mode = getV1SourceMode(req);
+    const origin = getOriginRotationIntelligence(rangeMinutes, mode, excludeBots);
+
+    res.json({
+      ...getV1Envelope(cfg),
+      range: formatV1RangeLabel(rangeMinutes),
+      rangeMinutes,
+      excludeBots,
+      ...origin,
+    });
+  } catch (err) {
+    console.error('Error in /api/v1/origin:', err);
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// 6. Granular Players, Devices & Raw User-Agent Intelligence
+app.get('/api/v1/players', (req, res) => {
+  try {
+    const cfg = getConfig();
+    const excludeBots = parseV1ExcludeBots(req.query.excludeBots);
+    const rangeMinutes = parseV1Range(req.query.range, 10080, [0, 1440, 10080]);
+    const mode = getV1SourceMode(req);
+    const players = getPlayerGranularIntelligence(rangeMinutes, mode, excludeBots);
+
+    res.json({
+      ...getV1Envelope(cfg),
+      range: formatV1RangeLabel(rangeMinutes),
+      rangeMinutes,
+      excludeBots,
+      ...players,
+    });
+  } catch (err) {
+    console.error('Error in /api/v1/players:', err);
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// 7. Detractor Songs (Tune-Outs & Drop-Offs)
+app.get('/api/v1/detractors', (req, res) => {
+  try {
+    const cfg = getConfig();
+    const excludeBots = parseV1ExcludeBots(req.query.excludeBots);
+    const rangeMinutes = parseV1Range(req.query.range, 1440, [0, 1440, 10080]);
+    const limit = Math.min(50, Math.max(1, parseInt(req.query.limit || '20', 10) || 20));
+    const mode = getV1SourceMode(req);
+
+    const songs = getDetractorSongs(rangeMinutes, mode, excludeBots, limit);
+    const summary = getDetractorSummary(rangeMinutes, mode, excludeBots);
+    const ignoredTracks = getIgnoredDetractorTracks();
+
+    res.json({
+      ...getV1Envelope(cfg),
+      range: formatV1RangeLabel(rangeMinutes),
+      rangeMinutes,
+      excludeBots,
+      limit,
+      summary,
+      songs,
+      ignoredTracks,
+    });
+  } catch (err) {
+    console.error('Error in /api/v1/detractors:', err);
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// 8. Time-of-Day Schedule & Daypart Profile
+app.get('/api/v1/schedule', (req, res) => {
+  try {
+    const cfg = getConfig();
+    const day = String(req.query.day || 'all').trim().toLowerCase();
+    const excludeBots = parseV1ExcludeBots(req.query.excludeBots);
+    const mode = getV1SourceMode(req);
+    const profile = getTimeOfDayProfile(mode, excludeBots, day);
+
+    res.json({
+      ...getV1Envelope(cfg),
+      day,
+      excludeBots,
+      profile,
+    });
+  } catch (err) {
+    console.error('Error in /api/v1/schedule:', err);
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// 9. Historical Listener Time-Series & Track Changes
+app.get('/api/v1/history', (req, res) => {
+  try {
+    const cfg = getConfig();
+    const excludeBots = parseV1ExcludeBots(req.query.excludeBots);
+    const rangeMinutes = parseV1Range(req.query.range, 1440);
+    const mode = getV1SourceMode(req);
+
+    const series = getHistoricalSeries(rangeMinutes, mode, excludeBots);
+    const trackChanges = getHistoricalTrackChanges(rangeMinutes, mode);
+
+    res.json({
+      ...getV1Envelope(cfg),
+      range: formatV1RangeLabel(rangeMinutes),
+      rangeMinutes,
+      excludeBots,
+      pointsCount: series.length,
+      series,
+      trackChanges,
+    });
+  } catch (err) {
+    console.error('Error in /api/v1/history:', err);
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// 10. Top Listeners, Habits & Retention
+app.get('/api/v1/listeners/top', (req, res) => {
+  try {
+    const cfg = getConfig();
+    const rangeMinutes = parseV1Range(req.query.range, 10080);
+    const sortBy = req.query.sortBy === 'sessions' ? 'sessions' : 'total_time';
+    const limit = Math.min(25, Math.max(1, parseInt(req.query.limit || '10', 10) || 10));
+    const mode = getV1SourceMode(req);
+
+    const habits = getTopListenerHabitSummary(limit, mode, { sortBy, rangeMinutes });
+    const returningListeners = getTopReturningListeners(Math.min(limit, 10), mode, sortBy);
+    const retention24h = getNewListenerRetentionSummary(1440, mode);
+
+    res.json({
+      ...getV1Envelope(cfg),
+      range: formatV1RangeLabel(rangeMinutes),
+      rangeMinutes,
+      sortBy,
+      limit,
+      habits,
+      returningListeners,
+      retention24h,
+    });
+  } catch (err) {
+    console.error('Error in /api/v1/listeners/top:', err);
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// 11. Listener Dossier by IP
+app.get('/api/v1/listeners/:ip', async (req, res) => {
+  try {
+    const cfg = getConfig();
+    const geo = await resolveIpHighAccuracy(req.params.ip, 1500);
+    const mode = getV1SourceMode(req);
+    const history = getIpHistory(geo.ip, mode);
+    const linkedIps = Array.isArray(history?.linkedIps) && history.linkedIps.length > 0 ? history.linkedIps : [geo.ip];
+    const linkedIpSet = new Set(linkedIps);
+    const activeConnections = (latestState.listeners || []).filter(l => linkedIpSet.has(l.ip));
+
+    const sessions = (history?.sessions || []).map(s => ({
+      ...s,
+      joinedAtIso: s.joined_at ? new Date(s.joined_at).toISOString() : null,
+      leftAtIso: s.left_at ? new Date(s.left_at).toISOString() : null,
+    }));
+
+    res.json({
+      ...getV1Envelope(cfg),
+      ip: geo.ip,
+      tag: history?.friendlyName || null,
+      notes: history?.notes || '',
+      linkedIps,
+      linkedIpDetails: history?.linkedIpDetails || [],
+      geo,
+      isLiveNow: activeConnections.length > 0,
+      activeConnectionsCount: activeConnections.length,
+      summary: history?.summary || {},
+      sessions,
+    });
+  } catch (err) {
+    console.error('Error in /api/v1/listeners/:ip:', err);
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// 12. Bots, Scrapers & Custom Bot User-Agent Rules
+app.get('/api/v1/bots', (req, res) => {
+  try {
+    const cfg = getConfig();
+    const rangeMinutes = parseV1Range(req.query.range, 1440, [1440, 10080]);
+    const mode = getV1SourceMode(req);
+    const activity = getBotActivity(rangeMinutes, mode);
+    const customUserAgentRules = getBotUserAgents();
+
+    res.json({
+      ...getV1Envelope(cfg),
+      range: formatV1RangeLabel(rangeMinutes),
+      rangeMinutes,
+      activeCount: activity.activeCount || 0,
+      totalCount: (activity.bots || []).length,
+      categories: activity.categories || [],
+      bots: activity.bots || [],
+      customUserAgentRules,
+    });
+  } catch (err) {
+    console.error('Error in /api/v1/bots:', err);
+    res.status(500).json({ ok: false, error: err.message });
   }
 });
 

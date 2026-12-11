@@ -16,7 +16,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600;700&amp;display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/index.css?v=34" />
+  <link rel="stylesheet" href="/index.css?v=35" />
 </head>
 <body>
   <!-- Top Broadcast Telemetry Bar (Sticky) -->
@@ -113,6 +113,14 @@
             <line x1="12" y1="3" x2="12" y2="15"></line>
           </svg>
           <span>Import XSL</span>
+        </button>
+
+        <button id="openApiModalBtn" class="btn" title="Read-only External Insights REST API (/api/v1) key &amp; endpoints">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="16 18 22 12 16 6"></polyline>
+            <polyline points="8 6 2 12 8 18"></polyline>
+          </svg>
+          <span>API</span>
         </button>
 
         <button id="openSettingsModalBtn" class="btn btn-primary">
@@ -1638,6 +1646,19 @@
           </div>
         </button>
 
+        <button type="button" class="mobile-sheet-item" id="mobileSheetApiBtn">
+          <div class="mobile-sheet-item-icon cyan">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="16 18 22 12 16 6"></polyline>
+              <polyline points="8 6 2 12 8 18"></polyline>
+            </svg>
+          </div>
+          <div class="mobile-sheet-item-content">
+            <div class="mobile-sheet-item-title">External Insights API</div>
+            <div class="mobile-sheet-item-sub">Read-only REST API key &amp; /api/v1 endpoints</div>
+          </div>
+        </button>
+
         <button type="button" class="mobile-sheet-item" id="mobileSheetImportBtn">
           <div class="mobile-sheet-item-icon slate">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -1838,9 +1859,70 @@
     </div>
   </div>
 
+  <!-- Modal 5: External Insights REST API (/api/v1) -->
+  <div id="apiModalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="apiModalTitle">
+    <div class="modal-card modal-card-lg">
+      <div class="modal-header">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <h3 id="apiModalTitle">External Insights REST API <span class="mono" style="color:var(--accent-cyan)">/api/v1</span></h3>
+          <span class="api-readonly-pill">READ-ONLY JSON</span>
+        </div>
+        <button class="modal-close" id="closeApiModalBtn" aria-label="Close modal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="api-intro-row">
+          <p class="api-intro-text">
+            Connect Home Assistant, n8n, Grafana, Stream Deck, custom scripts, or AI assistants to your live &amp; historical OZONE.FM insights. The API key grants <strong>read-only GET access</strong> to <code>/api/v1/*</code> and cannot modify station settings or kick listeners.
+          </p>
+          <label class="api-enable-toggle" title="Enable or disable external /api/v1/* endpoints">
+            <input type="checkbox" id="apiEnabledToggle" checked />
+            <span id="apiEnabledLabel">API Active</span>
+          </label>
+        </div>
+
+        <div class="api-key-box">
+          <div class="api-box-header">
+            <span class="api-box-label">API Key (Header <code>X-API-Key</code>, <code>Authorization: Bearer</code>, or <code>?apiKey=</code>)</span>
+            <span id="apiKeyEnvBadge" class="api-env-pill hidden">Pinned via ENV</span>
+          </div>
+          <div class="api-key-input-row">
+            <input type="password" id="apiKeyInput" class="form-input mono api-key-input" readonly value="" autocomplete="off" />
+            <button type="button" id="toggleApiKeyVisBtn" class="btn api-sm-btn" title="Show or hide API key">Show</button>
+            <button type="button" id="copyApiKeyBtn" class="btn btn-primary api-sm-btn" title="Copy API key to clipboard">Copy Key</button>
+            <button type="button" id="regenerateApiKeyBtn" class="btn api-sm-btn api-danger-btn" title="Generate a brand-new API key (invalidates the old key)">Rotate</button>
+          </div>
+        </div>
+
+        <div class="api-curl-box">
+          <div class="api-box-header">
+            <span class="api-box-label">Quick Start (<code>curl</code>)</span>
+            <div style="display:flex;gap:6px">
+              <button type="button" id="copyApiCurlBtn" class="btn api-sm-btn">Copy curl</button>
+              <button type="button" id="testApiSummaryBtn" class="btn btn-primary api-sm-btn">Test /api/v1/summary</button>
+            </div>
+          </div>
+          <pre id="apiCurlPreview" class="api-code-block mono"></pre>
+          <pre id="apiLiveTestOutput" class="api-test-output mono hidden"></pre>
+        </div>
+
+        <div class="api-endpoints-section">
+          <div class="api-box-header" style="margin-bottom:6px">
+            <span class="api-box-label">Available Endpoints (11 Read-Only Routes)</span>
+            <span style="font-size:11px;color:var(--text-muted)">CORS enabled &bull; <code>excludeBots=1</code> by default</span>
+          </div>
+          <div id="apiEndpointsList" class="api-endpoints-list"></div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <span style="font-size:11.5px;color:var(--text-secondary)">Full live index available at <code class="mono">/api/v1</code></span>
+        <button type="button" id="closeApiModalFooterBtn" class="btn">Close</button>
+      </div>
+    </div>
+  </div>
+
   <div id="toastRegion" class="toast-region" aria-live="polite"></div>
 
   <script src="/world-map.js?v=29"></script>
-  <script src="/app.js?v=31"></script>
+  <script src="/app.js?v=32"></script>
 </body>
 </html>
