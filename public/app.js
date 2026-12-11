@@ -5208,9 +5208,54 @@
                     const sessionIpPill = isMergedTag && s.ip
                       ? `<span class="mono" style="font-size:10px;padding:1px 6px;border-radius:4px;background:var(--bg-surface-elevated);border:1px solid var(--border-subtle);color:var(--text-secondary)">${escapeHtml(s.ip)}</span>`
                       : '';
+
+                    // Compute exact Join & Leave timestamps
+                    const durSec = Math.max(0, Number(s.duration_seconds) || 0);
+                    const lastTs = Number(s.last_seen) || 0;
+                    const firstTs = Number(s.first_seen) || 0;
+                    const joinTs = Number(s.joined_at) || ((lastTs > 0 && durSec > 0) ? Math.min(firstTs || lastTs, lastTs - durSec * 1000) : (firstTs || lastTs));
+                    const leaveTs = s.is_active ? null : (Number(s.left_at) || lastTs);
+
+                    const joinDate = joinTs ? new Date(joinTs) : null;
+                    const leaveDate = leaveTs ? new Date(leaveTs) : null;
+                    const fmtDayTime = d => d
+                      ? `${d.toLocaleDateString([], { day: 'numeric', month: 'short' })}, ${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}`
+                      : '--';
+                    const fmtTimeOnly = d => d
+                      ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })
+                      : '--';
+                    const sameCalendarDay = joinDate && leaveDate
+                      && joinDate.getFullYear() === leaveDate.getFullYear()
+                      && joinDate.getMonth() === leaveDate.getMonth()
+                      && joinDate.getDate() === leaveDate.getDate();
+
+                    const joinStr = fmtDayTime(joinDate);
+                    const leaveStr = s.is_active
+                      ? 'Live now'
+                      : (sameCalendarDay ? fmtTimeOnly(leaveDate) : fmtDayTime(leaveDate));
+                    const joinFullTitle = joinDate ? `Joined: ${joinDate.toLocaleString([], { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })}` : '';
+                    const leaveFullTitle = s.is_active
+                      ? 'Listener is currently connected'
+                      : (leaveDate ? `Left: ${leaveDate.toLocaleString([], { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })}` : '');
+
+                    const cleanFirstTrack = (s.first_track || '').trim();
+                    const showFirstTrack = Boolean(
+                      cleanFirstTrack &&
+                      cleanFirstTrack.toLowerCase() !== String(s.last_track || '').trim().toLowerCase() &&
+                      cleanFirstTrack.length >= 3 &&
+                      !cleanFirstTrack.startsWith('/')
+                    );
+                    const joinTrackRow = showFirstTrack
+                      ? `<div style="display:flex;align-items:center;gap:6px;margin-top:4px;font-size:11.5px;flex-wrap:wrap" title="Track playing when listener joined: ${escapeHtml(cleanFirstTrack)}">
+                           <span style="color:var(--accent-emerald);font-size:10px">●</span>
+                           <span style="font-size:11px;font-weight:600;color:var(--accent-emerald)">Joined during:</span>
+                           <span style="color:var(--text-secondary)">${escapeHtml(cleanFirstTrack)}</span>
+                         </div>`
+                      : '';
+
                     const isOverflow = idx >= 15;
                     return `
-                  <div class="event-row ${isOverflow ? 'dossier-session-overflow hidden' : ''}" style="padding:10px 14px;border-radius:6px;background:var(--bg-canvas);border:1px solid var(--border-subtle);display:flex;align-items:center;justify-content:space-between;gap:14px">
+                  <div class="event-row dossier-session-row ${isOverflow ? 'dossier-session-overflow hidden' : ''}" style="padding:10px 14px;border-radius:6px;background:var(--bg-canvas);border:1px solid var(--border-subtle);display:flex;align-items:center;justify-content:space-between;gap:14px">
                     <div style="flex:1;min-width:0">
                       <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
                         <span style="font-weight:600">${escapeHtml(s.player)}</span>
@@ -5218,6 +5263,7 @@
                         ${sessionIpPill}
                         ${s.is_active ? '<span class="status-badge live" style="padding:1px 6px;font-size:10px">Active</span>' : ''}
                       </div>
+                      ${joinTrackRow}
                       <div style="display:flex;align-items:center;gap:6px;margin-top:4px;font-size:12px;flex-wrap:wrap" title="${escapeHtml(trackText)}">
                         <span style="color:var(--accent-amber);font-size:12px">🎵</span>
                         <span style="font-size:11px;font-weight:600;color:var(--accent-amber)">${trackLabel}</span>
@@ -5226,9 +5272,16 @@
                       </div>
                       <div class="mono" style="font-size:10.5px;color:var(--text-muted);margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escapeHtml(s.user_agent)}">${escapeHtml(s.user_agent)}</div>
                     </div>
-                    <div style="text-align:right;flex-shrink:0" class="mono">
-                      <div style="color:var(--accent-emerald);font-weight:600">${formatDurationHuman(s.duration_seconds)}</div>
-                      <div style="font-size:10.5px;color:var(--text-muted);margin-top:3px">${new Date(s.last_seen).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</div>
+                    <div class="dossier-session-times mono">
+                      <div class="dossier-session-dur">${formatDurationHuman(durSec)}</div>
+                      <div class="dossier-time-line" title="${escapeHtml(joinFullTitle)}">
+                        <span class="dossier-time-lbl in">In</span>
+                        <span class="dossier-time-val">${escapeHtml(joinStr)}</span>
+                      </div>
+                      <div class="dossier-time-line" title="${escapeHtml(leaveFullTitle)}">
+                        <span class="dossier-time-lbl ${s.is_active ? 'live' : 'out'}">${s.is_active ? 'Live' : 'Out'}</span>
+                        <span class="dossier-time-val${s.is_active ? ' live' : ''}">${escapeHtml(leaveStr)}</span>
+                      </div>
                     </div>
                   </div>
                 `;

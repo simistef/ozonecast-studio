@@ -5385,6 +5385,81 @@ button, input, select, textarea {
   }
 }
 
+/* Listener Dossier — Per-Session Joined / Left Timeline */
+.dossier-session-times {
+  text-align: right;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+  min-width: 122px;
+}
+
+.dossier-session-dur {
+  color: var(--accent-emerald);
+  font-weight: 700;
+  font-size: 12.5px;
+  margin-bottom: 1px;
+}
+
+.dossier-time-line {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  font-size: 10.5px;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.dossier-time-lbl {
+  font-size: 9.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  padding: 1px 5px;
+  border-radius: 3px;
+  letter-spacing: 0.03em;
+}
+
+.dossier-time-lbl.in,
+.dossier-time-lbl.live {
+  background: var(--accent-emerald-soft);
+  color: var(--accent-emerald);
+}
+
+.dossier-time-lbl.out {
+  background: var(--accent-crimson-soft);
+  color: var(--accent-crimson);
+}
+
+.dossier-time-val {
+  color: var(--text-secondary);
+}
+
+.dossier-time-val.live {
+  color: var(--accent-emerald);
+  font-weight: 600;
+}
+
+@media (max-width: 600px) {
+  .dossier-session-row {
+    flex-direction: column;
+    align-items: flex-start !important;
+  }
+  .dossier-session-times {
+    align-items: flex-start;
+    text-align: left;
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 8px;
+    border-top: 1px dashed var(--border-subtle);
+    padding-top: 6px;
+    width: 100%;
+  }
+}
+
+
 
 
 

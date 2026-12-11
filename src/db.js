@@ -2730,14 +2730,31 @@ function getIpHistory(ip, sourceMode = 'live') {
   const findTrackStmt = db.prepare(`
     SELECT current_track
     FROM snapshots
-    WHERE ts <= ? AND LENGTH(current_track) > 0
+    WHERE ts <= ? AND ts >= ? - (15 * 60 * 1000) AND LENGTH(current_track) > 0
     ORDER BY ts DESC
     LIMIT 1
   `);
 
   for (const s of sessions) {
-    if (!s.last_track) {
-      const snap = findTrackStmt.get(s.last_seen);
+    const durSec = Math.max(0, Number(s.duration_seconds) || 0);
+    const lastTs = Number(s.last_seen) || 0;
+    const firstTs = Number(s.first_seen) || 0;
+    const inferredJoin = (lastTs > 0 && durSec > 0) ? (lastTs - durSec * 1000) : firstTs;
+    const joinedAt = (firstTs > 0 && inferredJoin > 0)
+      ? Math.min(firstTs, inferredJoin)
+      : (inferredJoin || firstTs || lastTs);
+    s.joined_at = joinedAt;
+    s.left_at = Number(s.is_active) === 1 ? null : (lastTs || null);
+
+    if (joinedAt > 0) {
+      const joinSnap = findTrackStmt.get(joinedAt, joinedAt);
+      if (joinSnap && joinSnap.current_track) {
+        s.first_track = joinSnap.current_track;
+      }
+    }
+
+    if (!s.last_track && lastTs > 0) {
+      const snap = findTrackStmt.get(lastTs, lastTs);
       if (snap && snap.current_track) {
         s.last_track = snap.current_track;
       }
