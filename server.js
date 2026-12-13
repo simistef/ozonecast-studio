@@ -31,8 +31,10 @@ const {
   getTagRotationSuggestions,
   getAdminIpsSet,
   getBotIpsSet,
+  getBotIpAllowlistSet,
   isBotIp,
   setBotIp,
+  reconcileAutoDetectedBots,
   getBotUserAgents,
   matchesCustomBotUa,
   addBotUserAgent,
@@ -65,6 +67,12 @@ function safeStringEqual(a, b) {
 
 // Ensure a persistent read-only External Insights API key exists on startup
 ensureApiKey();
+
+// Automatically classify historical repeated short-session probes (e.g. 1-15s crawlers/checkers) on boot
+const initialAutoBots = reconcileAutoDetectedBots('live', { force: true });
+if (initialAutoBots.flaggedCount > 0) {
+  console.log(`Auto-bot startup scan flagged ${initialAutoBots.flaggedCount} short-session probe IP(s).`);
+}
 
 function extractApiKey(req) {
   const headerKey = req.headers['x-api-key'];
@@ -215,15 +223,23 @@ function enrichListeners(rawListeners, mount = '/listen') {
     ipCounts.set(item.ip, (ipCounts.get(item.ip) || 0) + 1);
   }
   const botIps = getBotIpsSet();
+  const botAllowlist = getBotIpAllowlistSet();
   const botUaRules = getBotUserAgents();
   const adminIps = getAdminIpsSet();
 
   return rawListeners
     .map((item, idx) => {
       let ua = parseUserAgent(item.userAgent);
-      const isManualBot = botIps.has(item.ip) || matchesCustomBotUa(item.userAgent, ua.player, botUaRules);
-      const isBot = isManualBot || ua.isRipper || ua.category === 'Bot / Ripper';
-      if (isManualBot) {
+      const allowlisted = botAllowlist.has(item.ip);
+      const isManualBot = !allowlisted && (botIps.has(item.ip) || matchesCustomBotUa(item.userAgent, ua.player, botUaRules));
+      const isBot = !allowlisted && (isManualBot || ua.isRipper || ua.category === 'Bot / Ripper');
+      if (allowlisted && ua.category === 'Bot / Ripper') {
+        ua = {
+          ...ua,
+          category: 'Other Audio Client',
+          isRipper: false,
+        };
+      } else if (isManualBot) {
         ua = {
           ...ua,
           category: 'Bot / Ripper',
@@ -491,6 +507,18 @@ async function executePollCycle(forceLiveAttempt = false) {
       lastTrack: lastTrackSeen,
     });
 
+    const autoBotRes = reconcileAutoDetectedBots(activeMode, { force: false });
+    if (autoBotRes.flaggedIps && autoBotRes.flaggedIps.length > 0) {
+      const autoFlaggedSet = new Set(autoBotRes.flaggedIps.map(f => f.ip));
+      for (const l of enriched) {
+        if (autoFlaggedSet.has(l.ip)) {
+          l.isBot = true;
+          l.isManualBot = true;
+          l.ua = { ...(l.ua || {}), category: 'Bot / Ripper', isRipper: true };
+        }
+      }
+    }
+
     if (currentTrack) {
       lastTrackSeen = currentTrack;
     }
@@ -543,8 +571,17 @@ app.get('/api/dashboard', async (req, res) => {
     const adminIps = getAdminIpsSet();
     const botUserAgents = getBotUserAgents();
     const botIpsSet = getBotIpsSet();
+    const botAllowlistSet = getBotIpAllowlistSet();
 
     const allListeners = (latestState.listeners || []).map(l => {
+      if (botAllowlistSet.has(l.ip)) {
+        return {
+          ...l,
+          isBot: false,
+          isManualBot: false,
+          ua: l.ua?.category === 'Bot / Ripper' ? { ...l.ua, category: 'Other Audio Client', isRipper: false } : l.ua,
+        };
+      }
       const isCustomBot = botIpsSet.has(l.ip) || matchesCustomBotUa(l.userAgent, l.ua?.player, botUserAgents);
       if (isCustomBot && !l.isBot) {
         return {
@@ -696,6 +733,12 @@ app.get('/api/dashboard', async (req, res) => {
       group.bots.push(b);
     }
     botActivity.categories = Array.from(catMap.values()).filter(c => c.totalCount > 0);
+    botActivity.autoDetectConfig = {
+      enabled: config.autoBotEnabled !== false,
+      minSessions: Number(config.autoBotMinSessions) || 8,
+      maxAvgSec: Number(config.autoBotMaxAvgSec) || 15,
+      maxSessionSec: Number(config.autoBotMaxSessionSec) || 45,
+    };
 
     const listenersSummary = getListenersHistoricalSummary(modeForHistory);
 
@@ -953,6 +996,54 @@ app.delete('/api/bots/user-agents', (req, res) => {
   }
 });
 
+// API: Configure behavioral short-session bot detector and run an immediate scan
+app.post('/api/bots/auto-detect', (req, res) => {
+  try {
+    const body = req.body || {};
+    const partial = {};
+    if (typeof body.enabled === 'boolean') {
+      partial.autoBotEnabled = body.enabled;
+    }
+    if (body.minSessions !== undefined) {
+      partial.autoBotMinSessions = Math.max(3, Math.min(200, parseInt(body.minSessions, 10) || 8));
+    }
+    if (body.maxAvgSec !== undefined) {
+      partial.autoBotMaxAvgSec = Math.max(3, Math.min(120, parseInt(body.maxAvgSec, 10) || 15));
+    }
+    if (body.maxSessionSec !== undefined) {
+      partial.autoBotMaxSessionSec = Math.max(10, Math.min(300, parseInt(body.maxSessionSec, 10) || 45));
+    }
+    const updatedCfg = Object.keys(partial).length > 0 ? updateConfig(partial) : getConfig();
+    const mode = latestState.activeSourceMode === 'imported' ? 'live' : (latestState.activeSourceMode || 'live');
+    const result = reconcileAutoDetectedBots(mode, { force: true });
+
+    if (result.flaggedIps && result.flaggedIps.length > 0) {
+      const newlyFlaggedSet = new Set(result.flaggedIps.map(f => f.ip));
+      for (const l of latestState.listeners || []) {
+        if (newlyFlaggedSet.has(l.ip)) {
+          l.isBot = true;
+          l.isManualBot = true;
+          l.ua = { ...(l.ua || {}), category: 'Bot / Ripper', isRipper: true };
+        }
+      }
+    }
+
+    res.json({
+      ok: true,
+      ...result,
+      autoDetectConfig: {
+        enabled: updatedCfg.autoBotEnabled !== false,
+        minSessions: Number(updatedCfg.autoBotMinSessions) || 8,
+        maxAvgSec: Number(updatedCfg.autoBotMaxAvgSec) || 15,
+        maxSessionSec: Number(updatedCfg.autoBotMaxSessionSec) || 45,
+      },
+    });
+  } catch (err) {
+    console.error('Error in POST /api/bots/auto-detect:', err);
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
 // API: Force immediate poll
 app.post('/api/poll', async (req, res) => {
   await executePollCycle(Boolean(req.body?.forceLive));
@@ -1094,8 +1185,8 @@ app.post('/api/ip/:ip/bot', (req, res) => {
           l.ua.isRipper = true;
         } else {
           const parsed = parseUserAgent(l.userAgent);
-          l.ua.category = parsed.category;
-          l.ua.isRipper = parsed.isRipper;
+          l.ua.category = parsed.category === 'Bot / Ripper' ? 'Other Audio Client' : parsed.category;
+          l.ua.isRipper = false;
         }
       }
     }
@@ -1259,11 +1350,27 @@ app.post('/api/config', async (req, res) => {
   if (typeof body.apiCorsOrigin === 'string' && body.apiCorsOrigin.trim()) {
     allowed.apiCorsOrigin = body.apiCorsOrigin.trim();
   }
+  if (typeof body.autoBotEnabled === 'boolean') {
+    allowed.autoBotEnabled = body.autoBotEnabled;
+  }
+  if (body.autoBotMinSessions !== undefined) {
+    allowed.autoBotMinSessions = Math.max(3, Math.min(200, parseInt(body.autoBotMinSessions, 10) || 8));
+  }
+  if (body.autoBotMaxAvgSec !== undefined) {
+    allowed.autoBotMaxAvgSec = Math.max(3, Math.min(120, parseInt(body.autoBotMaxAvgSec, 10) || 15));
+  }
+  if (body.autoBotMaxSessionSec !== undefined) {
+    allowed.autoBotMaxSessionSec = Math.max(10, Math.min(300, parseInt(body.autoBotMaxSessionSec, 10) || 45));
+  }
 
   const updated = updateConfig(allowed);
   const apiKey = ensureApiKey();
   schedulePoller();
   await executePollCycle(allowed.sourceMode === 'live');
+  if (updated.autoBotEnabled !== false) {
+    const mode = latestState.activeSourceMode === 'imported' ? 'live' : (latestState.activeSourceMode || 'live');
+    reconcileAutoDetectedBots(mode, { force: true });
+  }
 
   res.json({
     ok: true,
@@ -1893,6 +2000,12 @@ app.get('/api/v1/bots', (req, res) => {
       categories: activity.categories || [],
       bots: activity.bots || [],
       customUserAgentRules,
+      autoDetectConfig: {
+        enabled: cfg.autoBotEnabled !== false,
+        minSessions: Number(cfg.autoBotMinSessions) || 8,
+        maxAvgSec: Number(cfg.autoBotMaxAvgSec) || 15,
+        maxSessionSec: Number(cfg.autoBotMaxSessionSec) || 45,
+      },
     });
   } catch (err) {
     console.error('Error in /api/v1/bots:', err);

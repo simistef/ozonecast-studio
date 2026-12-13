@@ -5692,6 +5692,96 @@ button, input, select, textarea {
   }
 }
 
+/* =========================================================================
+   Behavioral Auto-Bot Short-Probe Rule Bar
+   ========================================================================= */
+.auto-bot-bar {
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-surface-elevated, var(--bg-canvas));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.auto-bot-bar-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.auto-bot-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.auto-bot-fields {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.auto-bot-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.auto-bot-num {
+  width: 68px !important;
+  padding: 4px 8px !important;
+  font-size: 12px !important;
+  text-align: center;
+}
+
+.auto-bot-scan-btn {
+  padding: 6px 12px !important;
+  font-size: 12px !important;
+  white-space: nowrap;
+}
+
+.auto-bot-hint {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
+.auto-bot-hint code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+}
+
+[data-theme="light"] .auto-bot-bar {
+  background: rgba(241, 245, 249, 0.72);
+}
+
+@media (max-width: 720px) {
+  .auto-bot-bar-main {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .auto-bot-scan-btn {
+    align-self: flex-start;
+  }
+}
+
 
 
 

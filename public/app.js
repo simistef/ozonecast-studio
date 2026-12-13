@@ -4789,6 +4789,18 @@
     if (!container) return;
 
     const data = botActivity || { activeCount: 0, total24hCount: 0, categories: [], bots: [] };
+    const autoCfg = data.autoDetectConfig;
+    const autoBar = document.getElementById('autoBotRuleBar');
+    if (autoCfg && autoBar && !autoBar.contains(document.activeElement)) {
+      const enabledEl = document.getElementById('autoBotEnabledToggle');
+      const minSessEl = document.getElementById('autoBotMinSessionsInput');
+      const maxAvgEl = document.getElementById('autoBotMaxAvgSecInput');
+      const maxSingleEl = document.getElementById('autoBotMaxSessionSecInput');
+      if (enabledEl) enabledEl.checked = autoCfg.enabled !== false;
+      if (minSessEl && autoCfg.minSessions !== undefined) minSessEl.value = autoCfg.minSessions;
+      if (maxAvgEl && autoCfg.maxAvgSec !== undefined) maxAvgEl.value = autoCfg.maxAvgSec;
+      if (maxSingleEl && autoCfg.maxSessionSec !== undefined) maxSingleEl.value = autoCfg.maxSessionSec;
+    }
     const bots = data.bots || [];
     const activeCount = data.activeCount ?? bots.filter(b => b.isActive).length;
     const totalCount = data.total24hCount ?? bots.length;
@@ -5056,6 +5068,7 @@
       const isMergedTag = Boolean(currentName && linkedIps.length > 1);
       const activeIpSet = new Set((activeConnections || []).map(c => c.ip));
       const isBot = Boolean(history?.isBot);
+      const botReason = history?.botReason || '';
       const isCurrentlyConnected = activeConnections.length > 0;
       const currentStreamTrack = liveTrack || dashboardState?.stream?.title || '';
       const exitTrack = history?.lastExitTrack || sessions[0]?.last_track || '';
@@ -5174,6 +5187,7 @@
                     : '<span style="color:var(--accent-emerald);font-weight:600">👤 Standard Listener</span> — Included in listener analytics')
               }
             </div>
+            ${isBot && botReason ? `<div style="font-size:11.5px;color:var(--text-secondary);margin-top:3px">Reason: <span class="mono">${escapeHtml(botReason)}</span></div>` : ''}
           </div>
           <button type="button" id="modalToggleBotBtn" class="btn ${isBot ? 'btn-warning-ghost' : 'btn'}" style="white-space:nowrap;padding:5px 12px">
             ${isBot ? 'Remove Bot Flag' : '🤖 Flag as Bot / Ripper'}
@@ -5390,7 +5404,7 @@
         });
         const botData = await botRes.json();
         if (botData.ok) {
-          showToast(nextState ? `Flagged ${ip} as Bot / Ripper` : `Removed Bot flag from ${ip}`);
+          showToast(nextState ? `Flagged ${ip} as Bot / Ripper` : `Removed Bot flag from ${ip} (permanently allowlisted from auto-detection)`);
           await fetchDashboard();
           openIpInspector(ip);
         }
@@ -5954,6 +5968,50 @@
       });
       showToast('Collapsed all bot categories');
     });
+
+    async function saveAndRunAutoBotScan() {
+      const enabled = document.getElementById('autoBotEnabledToggle')?.checked !== false;
+      const minSessions = Math.max(3, Math.min(200, parseInt(document.getElementById('autoBotMinSessionsInput')?.value, 10) || 8));
+      const maxAvgSec = Math.max(3, Math.min(120, parseInt(document.getElementById('autoBotMaxAvgSecInput')?.value, 10) || 15));
+      const maxSessionSec = Math.max(10, Math.min(300, parseInt(document.getElementById('autoBotMaxSessionSecInput')?.value, 10) || 45));
+      const btn = document.getElementById('runAutoBotScanBtn');
+      const prevText = btn ? btn.textContent : '';
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Scanning...';
+      }
+      try {
+        const res = await fetch('/api/bots/auto-detect', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled, minSessions, maxAvgSec, maxSessionSec }),
+        });
+        const data = await res.json();
+        if (!data.ok) {
+          showToast(data.error || 'Auto-bot scan failed');
+          return;
+        }
+        const n = Number(data.flaggedCount) || 0;
+        if (!enabled) {
+          showToast('Auto-flagging short-session probes disabled');
+        } else if (n > 0) {
+          showToast(`Auto-bot scan: marked ${n} short-session probe IP${n === 1 ? '' : 's'} as bots`);
+        } else {
+          showToast('Auto-bot rules saved — no new short-session probes found');
+        }
+        await fetchDashboard();
+      } catch (err) {
+        showToast(`Auto-bot scan error: ${err.message}`);
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = prevText || 'Save & Scan Now';
+        }
+      }
+    }
+
+    document.getElementById('runAutoBotScanBtn')?.addEventListener('click', saveAndRunAutoBotScan);
+    document.getElementById('autoBotEnabledToggle')?.addEventListener('change', saveAndRunAutoBotScan);
 
     // Theme Switcher (Auto based on time of day, Day / White, Dark)
     document.getElementById('themeSwitchGroup')?.addEventListener('click', e => {

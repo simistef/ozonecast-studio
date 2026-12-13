@@ -300,6 +300,15 @@ function parseUserAgent(uaRaw) {
     channel = 'Bot / Monitor';
     formFactor = 'Bot';
     isRipper = true;
+  } else if (/\(\+https?:\/\/[^)]+\)/i.test(ua)) {
+    const toolName = ua.split(/[\s/]/)[0].replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 32);
+    player = toolName ? `${toolName} (Directory Probe)` : 'Directory Indexer / Stream Check';
+    category = 'Bot / Ripper';
+    os = 'Aggregator Bot';
+    osDetail = 'Aggregator Bot';
+    channel = 'Bot / Monitor';
+    formFactor = 'Bot';
+    isRipper = true;
   } else if (
     lower.includes('streamripper') ||
     (lower.includes('icy-metadata') && lower.includes('wget')) ||

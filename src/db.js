@@ -104,6 +104,12 @@ db.exec(`
     created_at INTEGER NOT NULL
   );
 
+  CREATE TABLE IF NOT EXISTS bot_ip_allowlist (
+    ip TEXT PRIMARY KEY,
+    reason TEXT DEFAULT '',
+    created_at INTEGER NOT NULL
+  );
+
   CREATE TABLE IF NOT EXISTS bot_user_agents (
     pattern TEXT PRIMARY KEY,
     match_type TEXT NOT NULL DEFAULT 'exact',
@@ -225,6 +231,10 @@ const DEFAULT_CONFIG = {
   apiEnabled: process.env.API_ENABLED !== 'false',
   apiKey: process.env.API_KEY || '',
   apiCorsOrigin: process.env.API_CORS_ORIGIN || '*',
+  autoBotEnabled: process.env.AUTO_BOT_ENABLED !== 'false',
+  autoBotMinSessions: parseInt(process.env.AUTO_BOT_MIN_SESSIONS || '8', 10) || 8,
+  autoBotMaxAvgSec: parseInt(process.env.AUTO_BOT_MAX_AVG_SEC || '15', 10) || 15,
+  autoBotMaxSessionSec: parseInt(process.env.AUTO_BOT_MAX_SESSION_SEC || '45', 10) || 45,
 };
 
 function getConfig() {
@@ -485,6 +495,7 @@ function recordPollResult({
   const prevMap = new Map(prevActiveRows.map(r => [r.session_key, r]));
   const currentKeys = new Set();
   const adminIpsSet = getAdminIpsSet();
+  const botAllowlistSet = getBotIpAllowlistSet();
 
   const RECONNECT_GRACE_MS = 180 * 1000; // 3-minute grace window for seamless session stitching
   const activeDeviceMap = new Map();
@@ -566,12 +577,11 @@ function recordPollResult({
       trackProgressSec || 0
     );
 
-    if (client.isBot && !client.isAdmin) {
+    if (client.isBot && !client.isAdmin && !botAllowlistSet.has(client.ip)) {
       try {
         db.prepare(`
-          INSERT INTO bot_ips (ip, reason, created_at)
+          INSERT OR IGNORE INTO bot_ips (ip, reason, created_at)
           VALUES (?, ?, ?)
-          ON CONFLICT(ip) DO UPDATE SET reason = excluded.reason
         `).run(client.ip, client.ua?.player || client.ua?.category || 'Automated Probe', now);
       } catch (_) {}
     }
@@ -628,6 +638,9 @@ function recordPollResult({
 
   // Throttled (every 30s) Tag-Once -> Auto-Follow IP rotation reconciliation
   getTagRotationSuggestions(sourceMode, false);
+
+  // Throttled (every 60s) behavioral auto-detection of repeated short-session probe IPs
+  reconcileAutoDetectedBots(sourceMode, { force: false });
 }
 
 function formatDurationClock(sec) {
@@ -2614,9 +2627,36 @@ function getBotIpsSet() {
   return new Set(rows.map(r => r.ip));
 }
 
+function getBotIpAllowlistSet() {
+  try {
+    const rows = db.prepare('SELECT ip FROM bot_ip_allowlist').all();
+    return new Set(rows.map(r => r.ip));
+  } catch (_) {
+    return new Set();
+  }
+}
+
+function isBotAllowlisted(ip) {
+  if (!ip) return false;
+  try {
+    return Boolean(db.prepare('SELECT 1 FROM bot_ip_allowlist WHERE ip = ?').get(String(ip).trim()));
+  } catch (_) {
+    return false;
+  }
+}
+
+function getBotIpRecord(ip) {
+  if (!ip) return null;
+  try {
+    return db.prepare('SELECT ip, reason, created_at FROM bot_ips WHERE ip = ?').get(String(ip).trim()) || null;
+  } catch (_) {
+    return null;
+  }
+}
+
 function isBotIp(ip) {
   if (!ip) return false;
-  return Boolean(db.prepare('SELECT 1 FROM bot_ips WHERE ip = ?').get(ip));
+  return Boolean(db.prepare('SELECT 1 FROM bot_ips WHERE ip = ?').get(String(ip).trim()));
 }
 
 function setBotIp(ip, isBot, reason = '') {
@@ -2625,6 +2665,10 @@ function setBotIp(ip, isBot, reason = '') {
   const now = Date.now();
 
   if (isBot) {
+    try {
+      db.prepare('DELETE FROM bot_ip_allowlist WHERE ip = ?').run(cleanIp);
+    } catch (_) {}
+
     db.prepare(`
       INSERT INTO bot_ips (ip, reason, created_at)
       VALUES (?, ?, ?)
@@ -2641,16 +2685,145 @@ function setBotIp(ip, isBot, reason = '') {
     return true;
   } else {
     db.prepare('DELETE FROM bot_ips WHERE ip = ?').run(cleanIp);
+    try {
+      db.prepare(`
+        INSERT INTO bot_ip_allowlist (ip, reason, created_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(ip) DO UPDATE SET reason = excluded.reason, created_at = excluded.created_at
+      `).run(cleanIp, 'Manually unmarked as Bot by admin', now);
+    } catch (_) {}
 
     const sessions = db.prepare('SELECT session_key, user_agent FROM listener_sessions WHERE ip = ?').all(cleanIp);
     const updateStmt = db.prepare('UPDATE listener_sessions SET category = ?, player = ?, os = ? WHERE session_key = ?');
     for (const s of sessions) {
       const parsed = parseUserAgent(s.user_agent);
-      updateStmt.run(parsed.category, parsed.player, parsed.os, s.session_key);
+      const restoredCategory = parsed.category === 'Bot / Ripper' ? 'Other Audio Client' : parsed.category;
+      updateStmt.run(restoredCategory, parsed.player, parsed.os, s.session_key);
     }
 
-    insertEventStmt.run(now, 'bot_unflag', cleanIp, '', '', '', 0, 'Removed Bot / Ripper flag', '/listen');
+    insertEventStmt.run(now, 'bot_unflag', cleanIp, '', '', '', 0, 'Removed Bot / Ripper flag (Allowlisted)', '/listen');
     return false;
+  }
+}
+
+let lastAutoBotReconcileTs = 0;
+let lastAutoBotReconcileMode = '';
+
+/**
+ * Behavioral Bot Detector:
+ * Automatically identifies IPs that repeatedly connect for only a few seconds
+ * (e.g. >= minSessions completed sessions, low average duration, low max session duration,
+ * and >= 85% of completed sessions strictly short).
+ * Safety guards:
+ * - Never flags tagged listener IPs (ip_aliases with non-empty friendly_name)
+ * - Never flags Station Admin ("Me") IPs
+ * - Never flags allowlisted IPs (bot_ip_allowlist, added automatically on manual unmark)
+ * - Never flags any IP that has ever had a long listening session (> maxSessionSec)
+ */
+function reconcileAutoDetectedBots(sourceMode = 'live', options = {}) {
+  const mode = sourceMode === 'imported' ? 'live' : (sourceMode || 'live');
+  const now = Date.now();
+  const force = Boolean(options.force);
+  const cfg = getConfig();
+
+  const enabled = cfg.autoBotEnabled !== false;
+  const minSessions = Math.max(3, Math.min(200, Number(cfg.autoBotMinSessions) || 8));
+  const maxAvgSec = Math.max(3, Math.min(120, Number(cfg.autoBotMaxAvgSec) || 15));
+  const maxSessionSec = Math.max(maxAvgSec * 2, Math.min(300, Number(cfg.autoBotMaxSessionSec) || 45));
+  const shortCutoffSec = Math.max(20, Math.round(maxAvgSec * 1.5));
+  const thresholds = { enabled, minSessions, maxAvgSec, maxSessionSec };
+
+  if (!enabled && !options.ignoreEnabled) {
+    return { ok: true, enabled: false, flaggedCount: 0, flaggedIps: [], thresholds };
+  }
+
+  if (!force && mode === lastAutoBotReconcileMode && now - lastAutoBotReconcileTs < 60000) {
+    return { ok: true, enabled, throttled: true, flaggedCount: 0, flaggedIps: [], thresholds };
+  }
+
+  try {
+    const candidates = db.prepare(`
+      SELECT
+        ls.ip,
+        SUM(CASE WHEN ls.is_active = 0 THEN 1 ELSE 0 END) as completed_sessions,
+        AVG(CASE WHEN ls.is_active = 0 THEN ls.duration_seconds END) as avg_completed_sec,
+        MAX(ls.duration_seconds) as max_duration_sec,
+        SUM(CASE WHEN ls.is_active = 0 AND ls.duration_seconds <= ? THEN 1 ELSE 0 END) as short_completed_sessions,
+        MAX(ls.user_agent) as sample_ua,
+        MAX(ls.player) as sample_player,
+        MAX(ls.country_code) as sample_cc,
+        MAX(ls.city) as sample_city
+      FROM listener_sessions ls
+      WHERE ls.source_mode = ?
+        AND ls.ip NOT IN (SELECT ip FROM bot_ips)
+        AND ls.ip NOT IN (SELECT ip FROM bot_ip_allowlist)
+        AND ls.ip NOT IN (${ADMIN_IP_SUBQUERY})
+        AND ls.ip NOT IN (SELECT ip FROM ip_aliases WHERE TRIM(COALESCE(friendly_name, '')) != '')
+      GROUP BY ls.ip
+      HAVING completed_sessions >= ?
+        AND avg_completed_sec <= ?
+        AND max_duration_sec <= ?
+        AND (CAST(short_completed_sessions AS REAL) / completed_sessions) >= 0.85
+    `).all(shortCutoffSec, mode, minSessions, maxAvgSec, maxSessionSec);
+
+    const insertBotStmt = db.prepare(`
+      INSERT OR IGNORE INTO bot_ips (ip, reason, created_at)
+      VALUES (?, ?, ?)
+    `);
+    const updateSessionsStmt = db.prepare(`
+      UPDATE listener_sessions
+      SET category = 'Bot / Ripper'
+      WHERE ip = ?
+    `);
+
+    const flaggedIps = [];
+    for (const row of candidates) {
+      const completed = Number(row.completed_sessions) || 0;
+      const avgSec = Math.round(Number(row.avg_completed_sec) || 0);
+      const maxSec = Math.round(Number(row.max_duration_sec) || 0);
+      const reason = `Auto-detected (Short Probes): ${completed} sessions, avg ${avgSec}s (max ${maxSec}s)`;
+
+      const info = insertBotStmt.run(row.ip, reason, now);
+      updateSessionsStmt.run(row.ip);
+
+      if (info && info.changes > 0) {
+        insertEventStmt.run(
+          now,
+          'bot_auto_flag',
+          row.ip,
+          row.sample_cc || '',
+          row.sample_city || '',
+          row.sample_player || 'Short-Session Probe',
+          avgSec,
+          `Auto-marked as Bot: ${completed} short sessions (avg ${avgSec}s, max ${maxSec}s)`,
+          '/listen'
+        );
+      }
+
+      flaggedIps.push({
+        ip: row.ip,
+        sessions: completed,
+        avgDurationSec: avgSec,
+        maxDurationSec: maxSec,
+        userAgent: row.sample_ua || '',
+        player: row.sample_player || '',
+        reason,
+      });
+    }
+
+    lastAutoBotReconcileTs = now;
+    lastAutoBotReconcileMode = mode;
+
+    return {
+      ok: true,
+      enabled,
+      flaggedCount: flaggedIps.length,
+      flaggedIps,
+      thresholds,
+    };
+  } catch (err) {
+    console.error('Error in reconcileAutoDetectedBots:', err);
+    return { ok: false, enabled, error: err.message, flaggedCount: 0, flaggedIps: [], thresholds };
   }
 }
 
@@ -2868,7 +3041,10 @@ function getIpHistory(ip, sourceMode = 'live') {
     linked_ip_count: orderedLinkedIps.length,
   };
 
-  const isBot = isBotIp(ip);
+  const botRec = getBotIpRecord(ip);
+  const isBot = Boolean(botRec);
+  const botReason = botRec?.reason || '';
+  const botAllowlisted = isBotAllowlisted(ip);
   const mostRecent = sessions[0];
   const lastExitTrack = mostRecent?.last_track || '';
   const lastExitTrackProgressSec = mostRecent?.last_track_progress_sec || 0;
@@ -2895,6 +3071,8 @@ function getIpHistory(ip, sourceMode = 'live') {
     friendlyName: identity.friendlyName || '',
     notes: identity.notes || '',
     isBot,
+    botReason,
+    isBotAllowlisted: botAllowlisted,
     summary: enhancedSummary,
     lastExitTrack,
     lastExitTrackProgressSec,
@@ -2983,6 +3161,12 @@ function logCustomEvent(type, details, ip = '', mount = '/listen') {
 
 const BOT_CATEGORY_DEFS = [
   {
+    id: 'short_probes',
+    name: 'Auto-Flagged Short-Session Probes',
+    icon: '🔁',
+    description: 'IPs automatically marked as bots for repeated short-lived connections (many sessions lasting only a few seconds)',
+  },
+  {
     id: 'rippers',
     name: 'Audio Stream Rippers & CLI Downloaders',
     icon: '⚡',
@@ -3021,10 +3205,14 @@ const BOT_CATEGORY_DEFS = [
 ];
 
 function classifyBotCategory(bot) {
+  const byId = id => BOT_CATEGORY_DEFS.find(c => c.id === id) || BOT_CATEGORY_DEFS[BOT_CATEGORY_DEFS.length - 1];
   const reason = (bot.reason || '').toLowerCase();
   const ua = (bot.userAgent || '').toLowerCase();
   const player = (bot.player || '').toLowerCase();
 
+  if (reason.includes('short probe') || reason.includes('auto-detected')) {
+    return byId('short_probes');
+  }
   if (
     ua.includes('streamripper') ||
     ua.includes('curl') ||
@@ -3040,7 +3228,7 @@ function classifyBotCategory(bot) {
     player.includes('streamripper') ||
     player.includes('cli')
   ) {
-    return BOT_CATEGORY_DEFS[0];
+    return byId('rippers');
   }
   if (
     ua.includes('onlineradiobox') ||
@@ -3049,10 +3237,11 @@ function classifyBotCategory(bot) {
     ua.includes('streamcheck') ||
     ua.includes('icecastcheck') ||
     ua.includes('vtuner') ||
+    ua.includes('(+http') ||
     player.includes('onlineradiobox') ||
     player.includes('directory')
   ) {
-    return BOT_CATEGORY_DEFS[1];
+    return byId('aggregators');
   }
   if (
     ua.includes('uptime') ||
@@ -3070,7 +3259,7 @@ function classifyBotCategory(bot) {
     player.includes('monitor') ||
     player.includes('probe')
   ) {
-    return BOT_CATEGORY_DEFS[2];
+    return byId('monitors');
   }
   if (
     ua.includes('claudebot') ||
@@ -3085,12 +3274,12 @@ function classifyBotCategory(bot) {
     player.includes('crawler') ||
     player.includes('spider')
   ) {
-    return BOT_CATEGORY_DEFS[3];
+    return byId('crawlers');
   }
   if (bot.isExplicitBot) {
-    return BOT_CATEGORY_DEFS[4];
+    return byId('manual');
   }
-  return BOT_CATEGORY_DEFS[5];
+  return byId('other');
 }
 
 /**
@@ -3120,7 +3309,8 @@ function getBotActivity(rangeMinutes = 1440, sourceMode = null) {
     LEFT JOIN bot_ips b ON s.ip = b.ip
     LEFT JOIN ip_geo_cache g ON s.ip = g.ip
     LEFT JOIN ip_aliases a ON s.ip = a.ip
-    WHERE (
+    WHERE s.ip NOT IN (SELECT ip FROM bot_ip_allowlist)
+      AND (
       s.category = 'Bot / Ripper'
       OR b.ip IS NOT NULL
       OR LOWER(s.user_agent) LIKE '%bot%'
@@ -3146,6 +3336,7 @@ function getBotActivity(rangeMinutes = 1440, sourceMode = null) {
       OR LOWER(s.user_agent) LIKE '%streamcheck%'
       OR LOWER(s.user_agent) LIKE '%icecastcheck%'
       OR LOWER(s.user_agent) LIKE '%vtuner%'
+      OR LOWER(s.user_agent) LIKE '%(+http%'
       OR LOWER(s.user_agent) LIKE '%curl%'
       OR LOWER(s.user_agent) LIKE '%wget%'
       OR LOWER(s.user_agent) LIKE '%python%'
@@ -3187,10 +3378,30 @@ function getBotActivity(rangeMinutes = 1440, sourceMode = null) {
         COALESCE(g.country_code, 'UN') as country_code,
         COALESCE(g.country_name, 'Unknown') as country_name,
         COALESCE(g.city, '') as city,
-        COALESCE(g.isp, '') as isp
+        COALESCE(g.isp, '') as isp,
+        COALESCE(ls_agg.session_count, 0) as session_count,
+        COALESCE(ls_agg.total_duration_seconds, 0) as total_duration_seconds,
+        COALESCE(ls_agg.is_active, 0) as is_active,
+        COALESCE(ls_agg.last_seen, b.created_at) as last_seen,
+        COALESCE(ls_agg.first_seen, b.created_at) as first_seen,
+        COALESCE(ls_agg.user_agent, 'Manually Flagged Bot') as user_agent,
+        COALESCE(ls_agg.player, 'Bot / Scanner') as player
       FROM bot_ips b
       LEFT JOIN ip_geo_cache g ON b.ip = g.ip
       LEFT JOIN ip_aliases a ON b.ip = a.ip
+      LEFT JOIN (
+        SELECT ip,
+          COUNT(*) as session_count,
+          COALESCE(SUM(duration_seconds), 0) as total_duration_seconds,
+          MAX(is_active) as is_active,
+          MAX(last_seen) as last_seen,
+          MIN(first_seen) as first_seen,
+          MAX(user_agent) as user_agent,
+          MAX(player) as player
+        FROM listener_sessions
+        GROUP BY ip
+      ) ls_agg ON b.ip = ls_agg.ip
+      WHERE b.ip NOT IN (SELECT ip FROM bot_ip_allowlist)
     `).all();
 
     const existingIps = new Set(rows.map(r => r.ip));
@@ -3198,18 +3409,18 @@ function getBotActivity(rangeMinutes = 1440, sourceMode = null) {
       if (!existingIps.has(eb.ip)) {
         rows.push({
           ip: eb.ip,
-          last_seen: eb.created_at,
-          first_seen: eb.created_at,
-          session_count: 0,
-          total_duration_seconds: 0,
-          is_active: 0,
+          last_seen: eb.last_seen,
+          first_seen: eb.first_seen,
+          session_count: eb.session_count,
+          total_duration_seconds: eb.total_duration_seconds,
+          is_active: eb.is_active,
           friendly_name: eb.friendly_name,
           country_code: eb.country_code,
           country_name: eb.country_name,
           city: eb.city,
           isp: eb.isp,
-          user_agent: 'Manually Flagged Bot',
-          player: 'Bot / Scanner',
+          user_agent: eb.user_agent,
+          player: eb.player,
           reason: eb.reason || 'Manually flagged as bot',
           is_explicit_bot: 1,
         });
@@ -6778,8 +6989,12 @@ module.exports = {
   getTagRotationSuggestions,
   getAdminIpsSet,
   getBotIpsSet,
+  getBotIpAllowlistSet,
+  isBotAllowlisted,
+  getBotIpRecord,
   isBotIp,
   setBotIp,
+  reconcileAutoDetectedBots,
   getBotUserAgents,
   matchesCustomBotUa,
   addBotUserAgent,

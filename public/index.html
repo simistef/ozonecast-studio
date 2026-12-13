@@ -16,7 +16,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600;700&amp;display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/index.css?v=35" />
+  <link rel="stylesheet" href="/index.css?v=36" />
 </head>
 <body>
   <!-- Top Broadcast Telemetry Bar (Sticky) -->
@@ -1391,6 +1391,35 @@
         </div>
       </div>
 
+      <div id="autoBotRuleBar" class="auto-bot-bar">
+        <div class="auto-bot-bar-main">
+          <label class="auto-bot-toggle" title="Automatically mark IPs that repeatedly connect for just a few seconds as Bots">
+            <input type="checkbox" id="autoBotEnabledToggle" checked />
+            <span>🔁 Auto-Flag Short Probes</span>
+          </label>
+          <div class="auto-bot-fields">
+            <label class="auto-bot-field" title="Minimum completed sessions before flagging an IP">
+              <span>Min sessions</span>
+              <input type="number" id="autoBotMinSessionsInput" class="form-input mono auto-bot-num" min="3" max="200" value="8" />
+            </label>
+            <label class="auto-bot-field" title="Maximum average completed session duration (seconds)">
+              <span>Max avg sec</span>
+              <input type="number" id="autoBotMaxAvgSecInput" class="form-input mono auto-bot-num" min="3" max="120" value="15" />
+            </label>
+            <label class="auto-bot-field" title="Never flag an IP if any session ever exceeded this duration (seconds)">
+              <span>Max single sec</span>
+              <input type="number" id="autoBotMaxSessionSecInput" class="form-input mono auto-bot-num" min="10" max="300" value="45" />
+            </label>
+          </div>
+          <button type="button" id="runAutoBotScanBtn" class="btn btn-primary auto-bot-scan-btn" title="Save thresholds and scan session history immediately">
+            Save &amp; Scan Now
+          </button>
+        </div>
+        <div class="auto-bot-hint">
+          Safety guards: Tagged listeners (e.g. <code>Finu</code>) &amp; Station Admin (<code>Me</code>) are never auto-flagged, and manually unmarking any IP permanently allowlists it.
+        </div>
+      </div>
+
       <div id="botsAccordion" class="bots-accordion">
         <div class="empty-state" style="text-align:center;padding:28px;color:var(--text-muted)">
           🛡️ No automated bots, scrapers, or stream rippers detected in the past 24 hours.
@@ -1926,6 +1955,6 @@
   <div id="toastRegion" class="toast-region" aria-live="polite"></div>
 
   <script src="/world-map.js?v=29"></script>
-  <script src="/app.js?v=32"></script>
+  <script src="/app.js?v=33"></script>
 </body>
 </html>
