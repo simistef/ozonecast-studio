@@ -1701,6 +1701,7 @@ app.get('/api/v1/summary', (req, res) => {
         heldSpins: kpis.heldSpins ?? 0,
         tuneOutSpins: kpis.tuneOutSpins ?? 0,
         biggestGrowthLever: kpis.biggestGrowthLever || null,
+        deltas: kpis.deltas || null,
       },
       topRecommendations: (overview.recommendations || []).slice(0, 3).map(r => ({
         severity: r.severity,

@@ -4446,6 +4446,18 @@ function getOverviewRotationIntelligence(rangeMinutes = 1440, sourceMode = 'live
       tuneOutSpins: 0,
       avgNetDeltaPerSpin: 0,
       biggestGrowthLever: null,
+      deltas: {
+        hookRateDeltaPct: null,
+        prevHookRatePct: null,
+        medianStayDeltaPct: null,
+        prevMedianStaySec: null,
+        avgStayDeltaPct: null,
+        prevAvgStaySec: null,
+        rotationHealthDeltaPct: null,
+        prevRotationHealthScore: null,
+        growthLeverBounceDeltaPct: null,
+        prevGrowthLeverBouncePct: null,
+      },
     },
     recommendations: [],
     scorecard: {
@@ -5447,6 +5459,132 @@ function getOverviewRotationIntelligence(rangeMinutes = 1440, sourceMode = 'live
         isLive: sp.isLive,
       }));
 
+    // 7b. Previous-period KPI baselines & evolution deltas (vs prior 24h or prior 7d)
+    let prevHookRatePct = null;
+    let prevMedianStaySec = null;
+    let prevAvgStaySec = null;
+    let prevRotationHealthScore = null;
+    let prevGrowthLeverBouncePct = null;
+
+    if (prevSessionRows.length > 0) {
+      let prevHooked = 0;
+      const prevDurations = [];
+      const prevDaypartCounts = {};
+      for (const d of DAYPART_DEFS) {
+        prevDaypartCounts[d.key] = { sessions: 0, bounces: 0 };
+      }
+
+      for (const ps of prevSessionRows) {
+        const dur = Math.max(15, Number(ps.duration_seconds) || 0);
+        const startTs = Number(ps.first_seen) || (Number(ps.last_seen) - dur * 1000);
+        prevDurations.push(dur);
+        if (dur >= 300) prevHooked++;
+        const dpKey = getDaypartKey(startTs);
+        if (prevDaypartCounts[dpKey]) {
+          prevDaypartCounts[dpKey].sessions++;
+          if (dur < 300) prevDaypartCounts[dpKey].bounces++;
+        }
+      }
+
+      prevHookRatePct = Math.round((prevHooked / prevSessionRows.length) * 100);
+      prevDurations.sort((a, b) => a - b);
+      prevMedianStaySec = prevDurations[Math.floor(prevDurations.length / 2)];
+      prevAvgStaySec = Math.round(prevDurations.reduce((a, b) => a + b, 0) / prevDurations.length);
+
+      if (biggestGrowthLever && prevDaypartCounts[biggestGrowthLever.daypartKey]?.sessions > 0) {
+        const pdp = prevDaypartCounts[biggestGrowthLever.daypartKey];
+        prevGrowthLeverBouncePct = Math.round((pdp.bounces / pdp.sessions) * 100);
+      }
+    }
+
+    if (safeRange > 0 && prevSince > 0) {
+      try {
+        const prevSnapRows = db.prepare(`
+          SELECT ts, ${snapCountCol} as listeners, current_track
+          FROM snapshots
+          WHERE source_mode = ?
+            AND ts >= ?
+            AND ts < ?
+          ORDER BY ts ASC
+        `).all(mode, prevSince, since);
+
+        const prevSpins = [];
+        let prevCurSpin = null;
+        for (const s of prevSnapRows) {
+          const ts = Number(s.ts) || 0;
+          const listeners = Math.max(0, Number(s.listeners) || 0);
+          const cleanTrack = decodeTrackTitle(s.current_track);
+          const valid = isValidSongTrack(cleanTrack);
+          const normTrack = cleanTrack.toLowerCase();
+
+          if (!valid) {
+            if (prevCurSpin) {
+              prevSpins.push(prevCurSpin);
+              prevCurSpin = null;
+            }
+            continue;
+          }
+
+          if (prevCurSpin && prevCurSpin.normTrack === normTrack && ts - prevCurSpin.endTs <= MAX_GAP_MS) {
+            prevCurSpin.endTs = ts;
+            prevCurSpin.endListeners = listeners;
+            prevCurSpin.samples++;
+          } else {
+            if (prevCurSpin) prevSpins.push(prevCurSpin);
+            prevCurSpin = {
+              normTrack,
+              startTs: ts,
+              endTs: ts,
+              startListeners: listeners,
+              endListeners: listeners,
+              samples: 1,
+            };
+          }
+        }
+        if (prevCurSpin) prevSpins.push(prevCurSpin);
+
+        const prevValidSpins = prevSpins
+          .map((sp, idx) => {
+            const nextSpin = prevSpins[idx + 1];
+            const inferredDur = sp.endTs > sp.startTs
+              ? Math.round((sp.endTs - sp.startTs) / 1000)
+              : (nextSpin && nextSpin.startTs - sp.startTs <= 8 * 60 * 1000
+                  ? Math.round((nextSpin.startTs - sp.startTs) / 1000)
+                  : 180);
+            return {
+              samples: sp.samples,
+              durationSec: Math.max(10, inferredDur),
+              netDelta: sp.endListeners - sp.startListeners,
+            };
+          })
+          .filter(sp => sp.samples >= 2 || sp.durationSec >= 30);
+
+        if (prevValidSpins.length > 0) {
+          const prevHealthy = prevValidSpins.filter(sp => sp.netDelta >= 0).length;
+          prevRotationHealthScore = Math.round((prevHealthy / prevValidSpins.length) * 100);
+        } else if (prevHookRatePct !== null) {
+          prevRotationHealthScore = prevHookRatePct;
+        }
+      } catch (_) {}
+    }
+
+    const kpiDeltas = {
+      hookRateDeltaPct: (totalSessions > 0 && prevHookRatePct !== null) ? (hookRatePct - prevHookRatePct) : null,
+      prevHookRatePct,
+      medianStayDeltaPct: (totalSessions > 0 && prevMedianStaySec !== null) ? calcDeltaPct(medianStaySec, prevMedianStaySec) : null,
+      prevMedianStaySec,
+      avgStayDeltaPct: (totalSessions > 0 && prevAvgStaySec !== null) ? calcDeltaPct(avgStaySec, prevAvgStaySec) : null,
+      prevAvgStaySec,
+      rotationHealthDeltaPct: ((totalSpins > 0 || totalSessions > 0) && prevRotationHealthScore !== null)
+        ? (rotationHealthScore - prevRotationHealthScore)
+        : null,
+      prevRotationHealthScore,
+      growthLeverBounceDeltaPct: (biggestGrowthLever && prevGrowthLeverBouncePct !== null)
+        ? (biggestGrowthLever.bounceRatePct - prevGrowthLeverBouncePct)
+        : null,
+      prevGrowthLeverBouncePct,
+    };
+
     return {
       rangeMinutes: safeRange,
       sourceMode: mode,
@@ -5469,6 +5607,7 @@ function getOverviewRotationIntelligence(rangeMinutes = 1440, sourceMode = 'live
         tuneOutSpins,
         avgNetDeltaPerSpin,
         biggestGrowthLever,
+        deltas: kpiDeltas,
       },
       recommendations: recommendations.slice(0, 5),
       scorecard: {

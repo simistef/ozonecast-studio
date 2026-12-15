@@ -2517,27 +2517,27 @@
       if (el) el.innerHTML = v;
     };
 
-    const setDeltaBadge = (id, pct, invertGood = false) => {
+    const setDeltaBadge = (id, pct, invertGood = false, customTitle = '') => {
       const el = document.getElementById(id);
       if (!el) return;
       const priorLabel = is7d ? 'vs prev 7d' : 'vs prev 24h';
       if (pct === null || pct === undefined || Number.isNaN(Number(pct))) {
         el.textContent = 'Baseline';
         el.className = 'ov-delta-badge flat mono';
-        el.title = `Collecting previous ${is7d ? '7d' : '24h'} comparison baseline`;
+        el.title = customTitle || `Collecting previous ${is7d ? '7d' : '24h'} comparison baseline`;
         return;
       }
       const n = Number(pct);
       if (n === 0) {
         el.textContent = '0%';
         el.className = 'ov-delta-badge flat mono';
-        el.title = `No change ${priorLabel}`;
+        el.title = customTitle || `No change ${priorLabel}`;
       } else {
         const isPositive = n > 0;
         const isGood = invertGood ? !isPositive : isPositive;
         el.textContent = `${isPositive ? '▲ +' : '▼ '}${n}%`;
         el.className = `ov-delta-badge ${isGood ? 'up' : 'down'} mono`;
-        el.title = `${isPositive ? '+' : ''}${n}% ${priorLabel}`;
+        el.title = customTitle || `${isPositive ? '+' : ''}${n}% ${priorLabel}`;
       }
     };
 
@@ -2638,9 +2638,20 @@
       }
     }
 
-    // 1. Decision KPIs
+    // 1. Decision KPIs (with period-over-period evolution badges)
+    const kDeltas = k.deltas || {};
+    const priorWindowName = is7d ? 'prev 7d' : 'prev 24h';
+
     const hookPct = Number(k.hookRatePct || 0);
     setTxt('ovHookRateVal', `${hookPct}%`);
+    setDeltaBadge(
+      'ovHookRateDelta',
+      kDeltas.hookRateDeltaPct,
+      false,
+      kDeltas.prevHookRatePct !== null && kDeltas.prevHookRatePct !== undefined
+        ? `${kDeltas.hookRateDeltaPct > 0 ? '+' : ''}${kDeltas.hookRateDeltaPct} pts (${hookPct}% vs ${kDeltas.prevHookRatePct}% ${priorWindowName})`
+        : ''
+    );
     setTxt('ovHookDeltaTag', `${k.totalSessions || 0} sessions`);
     const hookBar = document.getElementById('ovHookRateBar');
     if (hookBar) {
@@ -2653,12 +2664,28 @@
     setHtml('ovHookFooterRight', `Bounced &lt;5m: <strong class="mono">${k.bouncedSessions || 0}</strong>`);
 
     setTxt('ovStickinessVal', formatDurationNoSeconds(k.medianStaySec || 0));
+    setDeltaBadge(
+      'ovStickinessDelta',
+      kDeltas.medianStayDeltaPct,
+      false,
+      kDeltas.prevMedianStaySec !== null && kDeltas.prevMedianStaySec !== undefined
+        ? `Median stay: ${kDeltas.medianStayDeltaPct > 0 ? '+' : ''}${kDeltas.medianStayDeltaPct}% (${formatDurationNoSeconds(k.medianStaySec || 0)} vs ${formatDurationNoSeconds(kDeltas.prevMedianStaySec)} ${priorWindowName})`
+        : ''
+    );
     setTxt('ovReturnRateBadge', `${k.returnRatePct || 0}% returning`);
     setHtml('ovStickinessFooterLeft', `Avg stay: <strong class="mono">${formatDurationNoSeconds(k.avgStaySec || 0)}</strong>`);
     setHtml('ovStickinessFooterRight', `Humans: <strong class="mono">${k.uniqueListeners || 0}</strong>`);
 
     const healthScore = Number(k.rotationHealthScore || 0);
     setTxt('ovRotationHealthVal', `${healthScore}%`);
+    setDeltaBadge(
+      'ovRotationHealthDelta',
+      kDeltas.rotationHealthDeltaPct,
+      false,
+      kDeltas.prevRotationHealthScore !== null && kDeltas.prevRotationHealthScore !== undefined
+        ? `${kDeltas.rotationHealthDeltaPct > 0 ? '+' : ''}${kDeltas.rotationHealthDeltaPct} pts (${healthScore}% vs ${kDeltas.prevRotationHealthScore}% ${priorWindowName})`
+        : ''
+    );
     setTxt('ovRotationSpinsBadge', `${k.totalSpins || 0} spins`);
     const avgDelta = Number(k.avgNetDeltaPerSpin || 0);
     setTxt('ovRotationDeltaTag', avgDelta > 0 ? `+${avgDelta}/spin` : `${avgDelta}/spin`);
@@ -2670,10 +2697,19 @@
       setTxt('ovGrowthLeverVal', `${lever.emoji || ''} ${lever.label}`);
       setTxt('ovLeverBadge', lever.hoursLabel || 'Clock Focus');
       setTxt('ovGrowthLeverSub', lever.reason || '');
+      setDeltaBadge(
+        'ovGrowthLeverDelta',
+        kDeltas.growthLeverBounceDeltaPct,
+        true,
+        kDeltas.prevGrowthLeverBouncePct !== null && kDeltas.prevGrowthLeverBouncePct !== undefined
+          ? `${lever.label} bounce: ${kDeltas.growthLeverBounceDeltaPct > 0 ? '+' : ''}${kDeltas.growthLeverBounceDeltaPct} pts (${lever.bounceRatePct}% vs ${kDeltas.prevGrowthLeverBouncePct}% ${priorWindowName})`
+          : ''
+      );
     } else {
       setTxt('ovGrowthLeverVal', 'Collecting...');
       setTxt('ovLeverBadge', 'Baseline');
       setTxt('ovGrowthLeverSub', 'Waiting for daypart listener sessions');
+      setDeltaBadge('ovGrowthLeverDelta', null, true);
     }
 
     // 2. Actionable Rotation Brief

@@ -16,7 +16,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600;700&amp;display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/index.css?v=36" />
+  <link rel="stylesheet" href="/index.css?v=37" />
 </head>
 <body>
   <!-- Top Broadcast Telemetry Bar (Sticky) -->
@@ -362,7 +362,7 @@
           <article class="kpi-card ov-kpi-card" data-nav-jump="listeners" title="Click to inspect New Listener Retention &amp; Conversion">
             <div class="kpi-header">
               <span>🎯 FIRST-IMPRESSION HOOK</span>
-              <span id="ovHookBadge" class="kpi-subtag emerald">≥ 5m stay</span>
+              <span id="ovHookRateDelta" class="ov-delta-badge flat mono">--</span>
             </div>
             <div class="kpi-value-row">
               <div id="ovHookRateVal" class="kpi-number mono">0%</div>
@@ -382,11 +382,14 @@
           <article class="kpi-card ov-kpi-card" data-nav-jump="listeners" title="Click to inspect Top 10 Listener Habits &amp; Returning Listeners">
             <div class="kpi-header">
               <span>🧲 AUDIENCE STICKINESS</span>
-              <span id="ovReturnRateBadge" class="kpi-subtag cyan">0% returning</span>
+              <span id="ovStickinessDelta" class="ov-delta-badge flat mono">--</span>
             </div>
             <div class="kpi-value-row">
-              <div id="ovStickinessVal" class="kpi-number mono">0m</div>
-              <div class="kpi-subtag">Median stay</div>
+              <div class="ov-kpi-val-wrap">
+                <div id="ovStickinessVal" class="kpi-number mono">0m</div>
+                <span class="ov-kpi-inline-unit">median</span>
+              </div>
+              <div id="ovReturnRateBadge" class="kpi-subtag cyan">0% returning</div>
             </div>
             <div class="kpi-footer">
               <span id="ovStickinessFooterLeft">Avg stay: <strong class="mono">0m</strong></span>
@@ -397,11 +400,14 @@
           <article class="kpi-card ov-kpi-card" data-nav-jump="detractors" title="Click to open full Top &amp; Flop rotation analytics">
             <div class="kpi-header">
               <span>🎛️ ROTATION HEALTH</span>
-              <span id="ovRotationSpinsBadge" class="kpi-subtag amber">0 spins</span>
+              <span id="ovRotationHealthDelta" class="ov-delta-badge flat mono">--</span>
             </div>
             <div class="kpi-value-row">
               <div id="ovRotationHealthVal" class="kpi-number mono">0%</div>
-              <div id="ovRotationDeltaTag" class="kpi-subtag">Held / Gained</div>
+              <div class="ov-kpi-subtags-stack">
+                <span id="ovRotationSpinsBadge" class="kpi-subtag amber">0 spins</span>
+                <span id="ovRotationDeltaTag" class="kpi-subtag">0/spin</span>
+              </div>
             </div>
             <div class="kpi-footer">
               <span id="ovRotationFooterLeft">Built: <strong class="mono">0</strong> • Held: <strong class="mono">0</strong></span>
@@ -412,10 +418,11 @@
           <article class="kpi-card ov-kpi-card" data-nav-jump="schedule" title="Click to inspect Time Slots &amp; hourly audience clocks">
             <div class="kpi-header">
               <span>🚀 BIGGEST GROWTH LEVER</span>
-              <span id="ovLeverBadge" class="kpi-subtag warning">Clock Focus</span>
+              <span id="ovGrowthLeverDelta" class="ov-delta-badge flat mono">--</span>
             </div>
             <div class="kpi-value-row">
-              <div id="ovGrowthLeverVal" class="kpi-number" style="font-size:20px">--</div>
+              <div id="ovGrowthLeverVal" class="kpi-number" style="font-size:19px">--</div>
+              <span id="ovLeverBadge" class="kpi-subtag warning">Clock Focus</span>
             </div>
             <div class="kpi-footer">
               <span id="ovGrowthLeverSub" style="white-space:normal;line-height:1.35">Collecting daypart baseline...</span>
@@ -1955,6 +1962,6 @@
   <div id="toastRegion" class="toast-region" aria-live="polite"></div>
 
   <script src="/world-map.js?v=29"></script>
-  <script src="/app.js?v=33"></script>
+  <script src="/app.js?v=34"></script>
 </body>
 </html>
