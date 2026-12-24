@@ -1354,278 +1354,314 @@ function getHistoricalBreakdowns(rangeMinutes = 1440, sourceMode = null, exclude
   };
 }
 
-/**
- * Query Detractor Songs — songs with highest listener drop-offs.
- * Measures on UNIQUE listener IPs only (each unique listener IP counts as 1 drop-off).
- * ALWAYS excludes:
- *   1. Bots, crawlers, rippers, and bot_ips.
- *   2. Station Admin IPs marked with "Me" (friendly_name is 'Me' or begins with 'Me').
- */
-function getDetractorSongs(rangeMinutes = 1440, sourceMode = null, excludeBots = true, limit = 10) {
+function getFilteredDetractorSessionRows(rangeMinutes = 1440, sourceMode = null) {
   const now = Date.now();
   const since = rangeMinutes > 0 ? now - rangeMinutes * 60 * 1000 : 0;
-
-  const modeFilter = sourceMode ? 'AND source_mode = ?' : '';
+  const modeFilter = sourceMode ? 'AND ls.source_mode = ?' : '';
   const params = [];
   if (since > 0) params.push(since);
   if (sourceMode) params.push(sourceMode);
-  params.push(limit);
 
   const sql = `
-    WITH unique_ip_drops AS (
-      SELECT
-        ip,
-        last_track as track,
-        AVG(duration_seconds) as ip_station_stay_sec,
-        SUM(duration_seconds) as ip_total_lost_sec,
-        AVG(CASE WHEN last_track_progress_sec > 0 THEN last_track_progress_sec ELSE NULL END) as ip_playtime_when_left_sec,
-        MAX(last_seen) as ip_last_seen
-      FROM listener_sessions
-      WHERE is_active = 0
-        AND last_track IS NOT NULL
-        AND TRIM(last_track) != ''
-        AND last_track != 'No track metadata recorded'
-        -- Exclude downtime / test stream placeholders and non-song tracks
-        AND LOWER(TRIM(last_track)) NOT IN (
-          SELECT LOWER(TRIM(track)) FROM ignored_detractor_tracks
-        )
-        AND LOWER(TRIM(last_track)) NOT IN (
-          'live broadcast stream',
-          'live broadcast',
-          'live stream',
-          'live broadcast audio',
-          'connecting to stream metadata...',
-          'connecting to stream metadata',
-          'no track metadata recorded',
-          'no track metadata',
-          'no metadata',
-          'unknown track',
-          'unknown',
-          'stream offline',
-          'station offline',
-          'offline',
-          'airtime - offline',
-          'downtime stream',
-          'downtime',
-          'ozone.fm live stream',
-          'ozone.fm',
-          'ozone.fm live',
-          'test track',
-          'test stream',
-          'stream test',
-          'test',
-          'testing'
-        )
-        AND last_track NOT LIKE '/%'
-        ${since > 0 ? 'AND last_seen >= ?' : ''}
-        ${modeFilter}
-        -- Bots and crawlers are ALWAYS excluded from detractor songs
-        AND category != 'Bot / Ripper'
-        AND ip NOT IN (SELECT ip FROM bot_ips)
-        AND LOWER(user_agent) NOT LIKE '%bot%'
-        AND LOWER(user_agent) NOT LIKE '%onlineradiobox%'
-        AND LOWER(user_agent) NOT LIKE '%crawler%'
-        AND LOWER(user_agent) NOT LIKE '%spider%'
-        AND LOWER(user_agent) NOT LIKE '%streamripper%'
-        AND LOWER(user_agent) NOT LIKE '%uptime%'
-        AND LOWER(user_agent) NOT LIKE '%robot%'
-        AND LOWER(user_agent) NOT LIKE '%pingdom%'
-        AND LOWER(user_agent) NOT LIKE '%statuscake%'
-        AND LOWER(user_agent) NOT LIKE '%zabbix%'
-        AND LOWER(user_agent) NOT LIKE '%prometheus%'
-        AND LOWER(user_agent) NOT LIKE '%nagios%'
-        AND LOWER(user_agent) NOT LIKE '%probe%'
-        AND LOWER(user_agent) NOT LIKE '%monitor%'
-        AND LOWER(user_agent) NOT LIKE '%radio-browser%'
-        AND LOWER(user_agent) NOT LIKE '%streamcheck%'
-        AND LOWER(user_agent) NOT LIKE '%curl%'
-        AND LOWER(user_agent) NOT LIKE '%python%'
-        AND LOWER(user_agent) NOT LIKE '%go-http%'
-        AND LOWER(user_agent) NOT LIKE '%okhttp%'
-        AND LOWER(user_agent) NOT LIKE '%aiohttp%'
-        AND LOWER(user_agent) NOT LIKE '%node-fetch%'
-        AND LOWER(user_agent) NOT LIKE '%axios%'
-        -- Exclude instantaneous network pings and micro-probes (< 15 seconds)
-        AND duration_seconds >= 15
-        -- Station admin ("Me") IPs are ALWAYS excluded
-        AND ip NOT IN (
-          SELECT ip FROM ip_aliases
-          WHERE LOWER(TRIM(friendly_name)) = 'me'
-             OR LOWER(friendly_name) LIKE 'me %'
-             OR LOWER(friendly_name) LIKE 'me-%'
-             OR LOWER(friendly_name) LIKE 'me -%'
-             OR LOWER(friendly_name) LIKE '%(me)%'
-             OR LOWER(TRIM(friendly_name)) = 'admin'
-             OR LOWER(TRIM(friendly_name)) = 'station admin'
-             OR LOWER(notes) LIKE '%me%'
-        )
-      GROUP BY ip, last_track
-    )
     SELECT
-      track,
-      COUNT(*) as unique_ips,
-      ROUND(AVG(ip_station_stay_sec)) as avg_station_stay_sec,
-      MIN(ip_station_stay_sec) as min_station_stay_sec,
-      MAX(ip_station_stay_sec) as max_station_stay_sec,
-      SUM(ip_total_lost_sec) as total_lost_listening_sec,
-      ROUND(AVG(ip_playtime_when_left_sec)) as avg_playtime_when_left_sec,
-      MIN(ip_playtime_when_left_sec) as min_playtime_when_left_sec,
-      MAX(ip_playtime_when_left_sec) as max_playtime_when_left_sec,
-      SUM(CASE WHEN ip_playtime_when_left_sec > 0 AND ip_playtime_when_left_sec <= 30 THEN 1 ELSE 0 END) as early_dropoffs_30s,
-      SUM(CASE WHEN ip_playtime_when_left_sec > 30 AND ip_playtime_when_left_sec <= 120 THEN 1 ELSE 0 END) as mid_dropoffs_2m,
-      SUM(CASE WHEN ip_playtime_when_left_sec > 120 THEN 1 ELSE 0 END) as late_dropoffs,
-      MAX(ip_last_seen) as last_drop_ts
-    FROM unique_ip_drops
-    GROUP BY track
-    ORDER BY unique_ips DESC, total_lost_listening_sec DESC
-    LIMIT ?
+      ${LISTENER_IDENTITY_SQL} AS identity_key,
+      ls.ip,
+      COALESCE(ia.friendly_name, '') AS friendly_name,
+      ls.last_track AS track,
+      ls.duration_seconds,
+      ls.last_track_progress_sec,
+      ls.last_seen,
+      ls.user_agent,
+      ls.player,
+      COALESCE(NULLIF(NULLIF(igc.country_code, ''), 'UN'), ls.country_code, 'UN') AS country_code,
+      COALESCE(NULLIF(NULLIF(igc.country_name, ''), 'Unknown'), ls.country_name, 'Unknown') AS country_name,
+      COALESCE(NULLIF(igc.city, ''), ls.city, '') AS city,
+      COALESCE(igc.isp, '') AS isp,
+      COALESCE(igc.as_org, '') AS as_org
+    FROM listener_sessions ls
+    LEFT JOIN ip_aliases ia ON ls.ip = ia.ip
+    LEFT JOIN ip_geo_cache igc ON ls.ip = igc.ip
+    WHERE ls.is_active = 0
+      AND ls.last_track IS NOT NULL
+      AND TRIM(ls.last_track) != ''
+      AND ls.last_track != 'No track metadata recorded'
+      AND LOWER(TRIM(ls.last_track)) NOT IN (
+        SELECT LOWER(TRIM(track)) FROM ignored_detractor_tracks
+      )
+      AND LOWER(TRIM(ls.last_track)) NOT IN (
+        'live broadcast stream',
+        'live broadcast',
+        'live stream',
+        'live broadcast audio',
+        'connecting to stream metadata...',
+        'connecting to stream metadata',
+        'no track metadata recorded',
+        'no track metadata',
+        'no metadata',
+        'unknown track',
+        'unknown',
+        'stream offline',
+        'station offline',
+        'offline',
+        'airtime - offline',
+        'downtime stream',
+        'downtime',
+        'ozone.fm live stream',
+        'ozone.fm',
+        'ozone.fm live',
+        'test track',
+        'test stream',
+        'stream test',
+        'test',
+        'testing'
+      )
+      AND ls.last_track NOT LIKE '/%'
+      ${since > 0 ? 'AND ls.last_seen >= ?' : ''}
+      ${modeFilter}
+      AND ls.category != 'Bot / Ripper'
+      AND ls.ip NOT IN (SELECT ip FROM bot_ips)
+      AND LOWER(ls.user_agent) NOT LIKE '%bot%'
+      AND LOWER(ls.user_agent) NOT LIKE '%onlineradiobox%'
+      AND LOWER(ls.user_agent) NOT LIKE '%crawler%'
+      AND LOWER(ls.user_agent) NOT LIKE '%spider%'
+      AND LOWER(ls.user_agent) NOT LIKE '%streamripper%'
+      AND LOWER(ls.user_agent) NOT LIKE '%uptime%'
+      AND LOWER(ls.user_agent) NOT LIKE '%robot%'
+      AND LOWER(ls.user_agent) NOT LIKE '%pingdom%'
+      AND LOWER(ls.user_agent) NOT LIKE '%statuscake%'
+      AND LOWER(ls.user_agent) NOT LIKE '%zabbix%'
+      AND LOWER(ls.user_agent) NOT LIKE '%prometheus%'
+      AND LOWER(ls.user_agent) NOT LIKE '%nagios%'
+      AND LOWER(ls.user_agent) NOT LIKE '%probe%'
+      AND LOWER(ls.user_agent) NOT LIKE '%monitor%'
+      AND LOWER(ls.user_agent) NOT LIKE '%radio-browser%'
+      AND LOWER(ls.user_agent) NOT LIKE '%streamcheck%'
+      AND LOWER(ls.user_agent) NOT LIKE '%(+http%'
+      AND LOWER(ls.user_agent) NOT LIKE '%curl%'
+      AND LOWER(ls.user_agent) NOT LIKE '%python%'
+      AND LOWER(ls.user_agent) NOT LIKE '%go-http%'
+      AND LOWER(ls.user_agent) NOT LIKE '%okhttp%'
+      AND LOWER(ls.user_agent) NOT LIKE '%aiohttp%'
+      AND LOWER(ls.user_agent) NOT LIKE '%node-fetch%'
+      AND LOWER(ls.user_agent) NOT LIKE '%axios%'
+      AND ls.duration_seconds >= 15
+      AND ls.ip NOT IN (${ADMIN_IP_SUBQUERY})
+    ORDER BY ls.last_seen DESC
   `;
 
-  return db.prepare(sql).all(...params).map((row, idx) => {
-    const totalU = Number(row.unique_ips || 0);
-    const early = Number(row.early_dropoffs_30s || 0);
-    const mid = Number(row.mid_dropoffs_2m || 0);
-    const late = Number(row.late_dropoffs || 0);
+  const rawRows = db.prepare(sql).all(...params);
+  const customBotRules = getBotUserAgents();
 
-    return {
-      rank: idx + 1,
-      track: row.track,
+  return rawRows.filter(r => {
+    const parsed = parseUserAgent(r.user_agent || '');
+    if (parsed.isRipper || parsed.category === 'Bot / Ripper') return false;
+    if (customBotRules.length > 0 && matchesCustomBotUa(r.user_agent, parsed.player || r.player, customBotRules)) {
+      return false;
+    }
+    return true;
+  });
+}
+
+/**
+ * Query Detractor Songs — songs with highest listener drop-offs.
+ * Measures on UNIQUE listener identities (merging tagged IPs; each unique listener counts as 1 drop-off).
+ * ALWAYS excludes:
+ *   1. Bots, crawlers, rippers, bot_ips, and custom bot_user_agents rules.
+ *   2. Station Admin IPs marked with "Me".
+ */
+function getDetractorSongs(rangeMinutes = 1440, sourceMode = null, excludeBots = true, limit = 10) {
+  const rows = getFilteredDetractorSessionRows(rangeMinutes, sourceMode);
+  const trackMap = new Map();
+
+  for (const r of rows) {
+    const track = String(r.track || '').trim();
+    if (!track) continue;
+    const identityKey = r.identity_key || r.ip;
+    if (!trackMap.has(track)) {
+      trackMap.set(track, new Map());
+    }
+    const listenersById = trackMap.get(track);
+    const dur = Math.max(0, Number(r.duration_seconds) || 0);
+    const prog = Math.max(0, Number(r.last_track_progress_sec) || 0);
+    const seen = Number(r.last_seen) || 0;
+
+    if (!listenersById.has(identityKey)) {
+      const parsed = parseUserAgent(r.user_agent || '');
+      listenersById.set(identityKey, {
+        identityKey,
+        ip: r.ip,
+        friendlyName: r.friendly_name || '',
+        countryCode: r.country_code || 'UN',
+        countryName: r.country_name || 'Unknown',
+        city: r.city || '',
+        isp: r.isp || '',
+        isCloud: isCloudIsp(r.isp, r.as_org),
+        player: parsed.player || r.player || 'Audio Client',
+        userAgent: r.user_agent || '',
+        staySum: 0,
+        stayCount: 0,
+        totalLostSec: 0,
+        progSum: 0,
+        progCount: 0,
+        lastSeen: seen,
+        latestStaySec: dur,
+        latestExitProgressSec: prog,
+      });
+    }
+    const entry = listenersById.get(identityKey);
+    entry.staySum += dur;
+    entry.stayCount++;
+    entry.totalLostSec += dur;
+    if (prog > 0) {
+      entry.progSum += prog;
+      entry.progCount++;
+    }
+    if (seen > entry.lastSeen) {
+      entry.lastSeen = seen;
+      entry.ip = r.ip;
+      entry.latestStaySec = dur;
+      entry.latestExitProgressSec = prog;
+    }
+  }
+
+  const results = [];
+  for (const [track, listenersById] of trackMap.entries()) {
+    const listeners = Array.from(listenersById.values());
+    const totalU = listeners.length;
+    if (totalU === 0) continue;
+
+    let sumStay = 0;
+    let minStay = Infinity;
+    let maxStay = 0;
+    let totalLost = 0;
+    let sumPlay = 0;
+    let playCount = 0;
+    let minPlay = Infinity;
+    let maxPlay = 0;
+    let early = 0;
+    let mid = 0;
+    let late = 0;
+    let lastDropTs = 0;
+
+    const droppedListeners = [];
+
+    for (const l of listeners) {
+      const avgStay = l.stayCount > 0 ? Math.round(l.staySum / l.stayCount) : 0;
+      const avgPlay = l.progCount > 0 ? Math.round(l.progSum / l.progCount) : 0;
+      sumStay += avgStay;
+      if (avgStay < minStay) minStay = avgStay;
+      if (avgStay > maxStay) maxStay = avgStay;
+      totalLost += l.totalLostSec;
+      if (avgPlay > 0) {
+        sumPlay += avgPlay;
+        playCount++;
+        if (avgPlay < minPlay) minPlay = avgPlay;
+        if (avgPlay > maxPlay) maxPlay = avgPlay;
+        if (avgPlay <= 30) early++;
+        else if (avgPlay <= 120) mid++;
+        else late++;
+      }
+      if (l.lastSeen > lastDropTs) lastDropTs = l.lastSeen;
+
+      droppedListeners.push({
+        ip: l.ip,
+        friendlyName: l.friendlyName,
+        countryCode: l.countryCode,
+        countryName: l.countryName,
+        city: l.city,
+        isp: l.isp,
+        isCloud: l.isCloud,
+        player: l.player,
+        userAgent: l.userAgent,
+        staySec: l.latestStaySec || avgStay,
+        exitProgressSec: l.latestExitProgressSec || avgPlay,
+        leftAt: l.lastSeen,
+      });
+    }
+
+    droppedListeners.sort((a, b) => (b.leftAt || 0) - (a.leftAt || 0));
+
+    results.push({
+      track,
       uniqueIps: totalU,
       leaveCount: totalU,
-      avgStationStaySec: Number(row.avg_station_stay_sec || 0),
-      minStationStaySec: Number(row.min_station_stay_sec || 0),
-      maxStationStaySec: Number(row.max_station_stay_sec || 0),
-      totalLostListeningSec: Number(row.total_lost_listening_sec || 0),
-      avgPlaytimeWhenLeftSec: Number(row.avg_playtime_when_left_sec || 0),
-      minPlaytimeWhenLeftSec: Number(row.min_playtime_when_left_sec || 0),
-      maxPlaytimeWhenLeftSec: Number(row.max_playtime_when_left_sec || 0),
+      avgStationStaySec: Math.round(sumStay / totalU),
+      minStationStaySec: Number.isFinite(minStay) ? minStay : 0,
+      maxStationStaySec: maxStay,
+      totalLostListeningSec: totalLost,
+      avgPlaytimeWhenLeftSec: playCount > 0 ? Math.round(sumPlay / playCount) : 0,
+      minPlaytimeWhenLeftSec: Number.isFinite(minPlay) ? minPlay : 0,
+      maxPlaytimeWhenLeftSec: maxPlay,
       earlyDropoffs30s: early,
       earlyDropoffPct: totalU > 0 ? Math.round((early / totalU) * 100) : 0,
       midDropoffs2m: mid,
       midDropoffPct: totalU > 0 ? Math.round((mid / totalU) * 100) : 0,
       lateDropoffs: late,
       lateDropoffPct: totalU > 0 ? Math.round((late / totalU) * 100) : 0,
-      lastDropTs: Number(row.last_drop_ts || 0),
-    };
-  });
+      lastDropTs,
+      droppedListeners: droppedListeners.slice(0, 12),
+    });
+  }
+
+  results.sort((a, b) => b.uniqueIps - a.uniqueIps || b.totalLostListeningSec - a.totalLostListeningSec);
+  return results.slice(0, Math.max(1, limit)).map((row, idx) => ({
+    rank: idx + 1,
+    ...row,
+  }));
 }
 
 function getDetractorSummary(rangeMinutes = 1440, sourceMode = null, excludeBots = true) {
-  const now = Date.now();
-  const since = rangeMinutes > 0 ? now - rangeMinutes * 60 * 1000 : 0;
+  const rows = getFilteredDetractorSessionRows(rangeMinutes, sourceMode);
+  const pairMap = new Map();
+  const songsSet = new Set();
+  const listenersSet = new Set();
 
-  const modeFilter = sourceMode ? 'AND source_mode = ?' : '';
-  const params = [];
-  if (since > 0) params.push(since);
-  if (sourceMode) params.push(sourceMode);
+  for (const r of rows) {
+    const track = String(r.track || '').trim();
+    if (!track) continue;
+    const identityKey = r.identity_key || r.ip;
+    const pairKey = `${identityKey}::${track}`;
+    songsSet.add(track);
+    listenersSet.add(identityKey);
 
-  const sql = `
-    WITH unique_ip_drops AS (
-      SELECT
-        ip,
-        last_track as track,
-        AVG(duration_seconds) as ip_station_stay_sec,
-        SUM(duration_seconds) as ip_total_lost_sec,
-        AVG(CASE WHEN last_track_progress_sec > 0 THEN last_track_progress_sec ELSE NULL END) as ip_playtime_when_left_sec
-      FROM listener_sessions
-      WHERE is_active = 0
-        AND last_track IS NOT NULL
-        AND TRIM(last_track) != ''
-        AND last_track != 'No track metadata recorded'
-        -- Exclude downtime / test stream placeholders and non-song tracks
-        AND LOWER(TRIM(last_track)) NOT IN (
-          SELECT LOWER(TRIM(track)) FROM ignored_detractor_tracks
-        )
-        AND LOWER(TRIM(last_track)) NOT IN (
-          'live broadcast stream',
-          'live broadcast',
-          'live stream',
-          'live broadcast audio',
-          'connecting to stream metadata...',
-          'connecting to stream metadata',
-          'no track metadata recorded',
-          'no track metadata',
-          'no metadata',
-          'unknown track',
-          'unknown',
-          'stream offline',
-          'station offline',
-          'offline',
-          'airtime - offline',
-          'downtime stream',
-          'downtime',
-          'ozone.fm live stream',
-          'ozone.fm',
-          'ozone.fm live',
-          'test track',
-          'test stream',
-          'stream test',
-          'test',
-          'testing'
-        )
-        AND last_track NOT LIKE '/%'
-        ${since > 0 ? 'AND last_seen >= ?' : ''}
-        ${modeFilter}
-        -- Bots and crawlers are ALWAYS excluded
-        AND category != 'Bot / Ripper'
-        AND ip NOT IN (SELECT ip FROM bot_ips)
-        AND LOWER(user_agent) NOT LIKE '%bot%'
-        AND LOWER(user_agent) NOT LIKE '%onlineradiobox%'
-        AND LOWER(user_agent) NOT LIKE '%crawler%'
-        AND LOWER(user_agent) NOT LIKE '%spider%'
-        AND LOWER(user_agent) NOT LIKE '%streamripper%'
-        AND LOWER(user_agent) NOT LIKE '%uptime%'
-        AND LOWER(user_agent) NOT LIKE '%robot%'
-        AND LOWER(user_agent) NOT LIKE '%pingdom%'
-        AND LOWER(user_agent) NOT LIKE '%statuscake%'
-        AND LOWER(user_agent) NOT LIKE '%zabbix%'
-        AND LOWER(user_agent) NOT LIKE '%prometheus%'
-        AND LOWER(user_agent) NOT LIKE '%nagios%'
-        AND LOWER(user_agent) NOT LIKE '%probe%'
-        AND LOWER(user_agent) NOT LIKE '%monitor%'
-        AND LOWER(user_agent) NOT LIKE '%radio-browser%'
-        AND LOWER(user_agent) NOT LIKE '%streamcheck%'
-        AND LOWER(user_agent) NOT LIKE '%curl%'
-        AND LOWER(user_agent) NOT LIKE '%python%'
-        AND LOWER(user_agent) NOT LIKE '%go-http%'
-        AND LOWER(user_agent) NOT LIKE '%okhttp%'
-        AND LOWER(user_agent) NOT LIKE '%aiohttp%'
-        AND LOWER(user_agent) NOT LIKE '%node-fetch%'
-        AND LOWER(user_agent) NOT LIKE '%axios%'
-        -- Exclude instantaneous network pings and micro-probes (< 15 seconds)
-        AND duration_seconds >= 15
-        -- Station admin ("Me") IPs are ALWAYS excluded
-        AND ip NOT IN (
-          SELECT ip FROM ip_aliases
-          WHERE LOWER(TRIM(friendly_name)) = 'me'
-             OR LOWER(friendly_name) LIKE 'me %'
-             OR LOWER(friendly_name) LIKE 'me-%'
-             OR LOWER(friendly_name) LIKE 'me -%'
-             OR LOWER(friendly_name) LIKE '%(me)%'
-             OR LOWER(TRIM(friendly_name)) = 'admin'
-             OR LOWER(TRIM(friendly_name)) = 'station admin'
-             OR LOWER(notes) LIKE '%me%'
-        )
-      GROUP BY ip, last_track
-    )
-    SELECT
-      COUNT(*) as total_tuneouts,
-      COUNT(DISTINCT track) as songs_affected,
-      COUNT(DISTINCT ip) as unique_dropped_listeners,
-      ROUND(AVG(ip_station_stay_sec)) as avg_station_stay_sec,
-      ROUND(AVG(ip_playtime_when_left_sec)) as avg_playtime_when_left_sec,
-      SUM(ip_total_lost_sec) as total_lost_listening_sec
-    FROM unique_ip_drops
-  `;
+    if (!pairMap.has(pairKey)) {
+      pairMap.set(pairKey, { staySum: 0, stayCount: 0, totalLost: 0, playSum: 0, playCount: 0 });
+    }
+    const p = pairMap.get(pairKey);
+    const dur = Math.max(0, Number(r.duration_seconds) || 0);
+    const prog = Math.max(0, Number(r.last_track_progress_sec) || 0);
+    p.staySum += dur;
+    p.stayCount++;
+    p.totalLost += dur;
+    if (prog > 0) {
+      p.playSum += prog;
+      p.playCount++;
+    }
+  }
 
-  const row = db.prepare(sql).get(...params);
+  const pairs = Array.from(pairMap.values());
+  const totalTuneOuts = pairs.length;
+  let stayAvgSum = 0;
+  let playAvgSum = 0;
+  let playAvgCount = 0;
+  let totalLostSec = 0;
+
+  for (const p of pairs) {
+    stayAvgSum += p.stayCount > 0 ? (p.staySum / p.stayCount) : 0;
+    if (p.playCount > 0) {
+      playAvgSum += p.playSum / p.playCount;
+      playAvgCount++;
+    }
+    totalLostSec += p.totalLost;
+  }
+
   return {
-    totalTuneOuts: Number(row?.total_tuneouts || 0),
-    songsAffected: Number(row?.songs_affected || 0),
-    uniqueDroppedListeners: Number(row?.unique_dropped_listeners || 0),
-    avgStationStaySec: Number(row?.avg_station_stay_sec || 0),
-    avgPlaytimeWhenLeftSec: Number(row?.avg_playtime_when_left_sec || 0),
-    totalLostListeningSec: Number(row?.total_lost_listening_sec || 0),
+    totalTuneOuts,
+    songsAffected: songsSet.size,
+    uniqueDroppedListeners: listenersSet.size,
+    avgStationStaySec: totalTuneOuts > 0 ? Math.round(stayAvgSum / totalTuneOuts) : 0,
+    avgPlaytimeWhenLeftSec: playAvgCount > 0 ? Math.round(playAvgSum / playAvgCount) : 0,
+    totalLostListeningSec: totalLostSec,
   };
 }
 
@@ -5219,6 +5255,7 @@ function getOverviewRotationIntelligence(rangeMinutes = 1440, sourceMode = 'live
       st.midDrops2m = Number(ds.midDropoffs2m || 0);
       st.avgExitSec = Number(ds.avgPlaytimeWhenLeftSec || 0);
       st.avgStayBeforeLeaveSec = Number(ds.avgStationStaySec || 0);
+      st.droppedListeners = Array.isArray(ds.droppedListeners) ? ds.droppedListeners : [];
 
       if (st.artist) {
         const aNorm = st.artist.toLowerCase();
@@ -5283,6 +5320,7 @@ function getOverviewRotationIntelligence(rangeMinutes = 1440, sourceMode = 'live
         spinsPerDay,
         burnout,
         lastPlayedTs: st.lastPlayedTs,
+        droppedListeners: st.droppedListeners || [],
       };
     });
 

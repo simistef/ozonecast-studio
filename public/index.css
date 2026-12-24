@@ -5815,6 +5815,124 @@ button, input, select, textarea {
   line-height: 1.25;
 }
 
+/* Click-to-Inspect Dropped Listeners Drawer (Overview Cut / Demote & Top & Flop) */
+.ov-score-item,
+.detractor-item-wrap {
+  display: flex;
+  flex-direction: column;
+}
+
+.ov-score-row.is-clickable,
+.detractor-row.is-clickable {
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.ov-score-row.is-clickable:hover,
+.detractor-row.is-clickable:hover {
+  border-color: hsla(355, 84%, 60%, 0.4);
+}
+
+.drop-expand-hint {
+  color: var(--accent-cyan);
+  font-size: 10.5px;
+  font-weight: 600;
+  opacity: 0.85;
+}
+
+.drop-inspect-drawer {
+  margin-top: 4px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px dashed var(--border-strong);
+  background: var(--bg-surface-elevated, var(--bg-canvas));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.drop-inspect-drawer.hidden {
+  display: none;
+}
+
+.drop-inspect-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border-subtle);
+  flex-wrap: wrap;
+}
+
+.drop-inspect-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 4px 2px;
+  border-bottom: 1px solid hsla(215, 20%, 50%, 0.08);
+}
+
+.drop-inspect-row:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.drop-inspect-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 220px;
+  flex-wrap: wrap;
+}
+
+.drop-tag-pill {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--accent-amber-soft);
+  color: var(--accent-amber);
+  border: 1px solid hsla(28, 95%, 56%, 0.35);
+}
+
+.drop-inspect-loc {
+  font-size: 11px;
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.drop-inspect-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.drop-inspect-meta {
+  font-size: 10.5px;
+  color: var(--text-secondary);
+}
+
+.drop-flag-bot-btn {
+  padding: 2px 7px !important;
+  font-size: 10.5px !important;
+  color: var(--accent-crimson) !important;
+  border-color: hsla(355, 84%, 60%, 0.35) !important;
+  background: var(--accent-crimson-soft) !important;
+}
+
+[data-theme="light"] .drop-expand-hint {
+  color: hsl(204, 82%, 34%);
+}
+
 
 
 

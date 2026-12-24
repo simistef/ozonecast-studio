@@ -2771,6 +2771,90 @@
       }
     }
 
+    const renderDroppedListenersDrawer = (listeners, trackName) => {
+      if (!Array.isArray(listeners) || listeners.length === 0) return '';
+      return `
+        <div class="drop-inspect-drawer hidden">
+          <div class="drop-inspect-head">
+            <span>Listeners who left during this track (${listeners.length})</span>
+            <span>Click IP for Dossier &bull; 🚫 to flag bot</span>
+          </div>
+          ${listeners.map(l => {
+            const loc = l.city && l.city !== l.countryName && !l.city.startsWith('Unresolved')
+              ? `${l.city}, ${l.countryName || l.countryCode}`
+              : (l.countryName || l.countryCode || 'Unknown');
+            const nameBadge = l.friendlyName
+              ? `<span class="drop-tag-pill">${escapeHtml(l.friendlyName)}</span>`
+              : '';
+            const cloudPill = l.isCloud
+              ? `<span class="plr-cloud-pill" title="Cloud / Datacenter ISP">☁️ Cloud/DC</span>`
+              : '';
+            const exitStr = l.exitProgressSec > 0 ? `at ${formatDurationClock(l.exitProgressSec)}` : '';
+            const stayStr = l.staySec > 0 ? `stayed ${formatDurationHuman(l.staySec)}` : '';
+            const metaParts = [l.player || 'Audio Client', stayStr, exitStr, l.leftAt ? formatRelativeTime(l.leftAt) : ''].filter(Boolean).join(' • ');
+            return `
+              <div class="drop-inspect-row">
+                <div class="drop-inspect-left">
+                  ${renderCountryFlag(l.countryCode, l.countryName, 14)}
+                  ${nameBadge}
+                  <button type="button" class="plr-ip-link mono" data-drop-inspect-ip="${escapeHtml(l.ip)}" title="Open Listener Dossier for ${escapeHtml(l.ip)}">${escapeHtml(l.ip)}</button>
+                  <span class="drop-inspect-loc">${escapeHtml(loc)}</span>
+                  ${l.isp ? `<span class="plr-ip-isp" title="${escapeHtml(l.isp)}">• ${escapeHtml(l.isp)}</span>` : ''}
+                  ${cloudPill}
+                </div>
+                <div class="drop-inspect-right">
+                  <span class="drop-inspect-meta mono">${escapeHtml(metaParts)}</span>
+                  <button type="button" class="btn drop-flag-bot-btn" data-drop-bot-ip="${escapeHtml(l.ip)}" data-drop-bot-track="${escapeHtml(trackName || '')}" title="Flag ${escapeHtml(l.ip)} as Bot / Ripper and remove from analytics">🚫 Bot</button>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `;
+    };
+
+    const bindDroppedListenerDrawerActions = (rootEl) => {
+      if (!rootEl) return;
+      rootEl.querySelectorAll('[data-drop-inspect-ip]').forEach(btn => {
+        btn.addEventListener('click', e => {
+          e.stopPropagation();
+          const ip = btn.getAttribute('data-drop-inspect-ip');
+          if (ip) openIpInspector(ip);
+        });
+      });
+      rootEl.querySelectorAll('[data-drop-bot-ip]').forEach(btn => {
+        btn.addEventListener('click', async e => {
+          e.stopPropagation();
+          const ip = btn.getAttribute('data-drop-bot-ip');
+          const track = btn.getAttribute('data-drop-bot-track') || '';
+          if (!ip) return;
+          btn.disabled = true;
+          btn.textContent = '...';
+          try {
+            const res = await fetch(`/api/ip/${encodeURIComponent(ip)}/bot`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                isBot: true,
+                reason: track ? `Flagged as Bot from drop-off inspector (${track})` : 'Flagged as Bot from drop-off inspector',
+              }),
+            });
+            const d = await res.json();
+            if (d.ok) {
+              showToast(`Flagged ${ip} as Bot — removed from drop-offs & charts`);
+              await fetchDashboard();
+            } else {
+              btn.disabled = false;
+              btn.textContent = '🚫 Bot';
+            }
+          } catch (_) {
+            btn.disabled = false;
+            btn.textContent = '🚫 Bot';
+          }
+        });
+      });
+    };
+
     const cutEl = document.getElementById('cutScorecardList');
     if (cutEl) {
       if (cutItems.length === 0) {
@@ -2780,6 +2864,8 @@
           const label = isArtists ? item.artist : item.track;
           const drops = Number(item.uniqueDrops || 0);
           const delta = Number(item.totalNetDelta || 0);
+          const droppedListeners = !isArtists && Array.isArray(item.droppedListeners) ? item.droppedListeners : [];
+          const hasDrawer = droppedListeners.length > 0;
           const rightText = drops > 0
             ? `-${drops} drop${drops === 1 ? '' : 's'}`
             : `${delta} net`;
@@ -2794,24 +2880,40 @@
             ? `<button type="button" class="btn ov-ignore-track-btn" data-ignore-track="${escapeHtml(item.track)}" style="padding:2px 6px;font-size:10.5px;color:var(--text-muted)" title="Ignore placeholder / non-song title">✕</button>`
             : '';
           return `
-            <div class="ov-score-row">
-              <div class="ov-score-main">
-                <span class="ov-score-rank mono">#${idx + 1}</span>
-                <div class="ov-score-info">
-                  <div class="ov-score-name" title="${escapeHtml(label)}">${escapeHtml(label)}</div>
-                  <div class="ov-score-sub mono">${escapeHtml(metaSub)} ${burnoutTag}</div>
+            <div class="ov-score-item${hasDrawer ? ' expandable' : ''}">
+              <div class="ov-score-row${hasDrawer ? ' is-clickable' : ''}" ${hasDrawer ? 'title="Click to inspect the exact listeners who dropped off during this song"' : ''}>
+                <div class="ov-score-main">
+                  <span class="ov-score-rank mono">#${idx + 1}</span>
+                  <div class="ov-score-info">
+                    <div class="ov-score-name" title="${escapeHtml(label)}">${escapeHtml(label)}</div>
+                    <div class="ov-score-sub mono">${escapeHtml(metaSub)} ${burnoutTag}${hasDrawer ? ' <span class="drop-expand-hint">▾ who left?</span>' : ''}</div>
+                  </div>
+                </div>
+                <div class="ov-score-right">
+                  <span class="ov-delta-pill neg mono">${escapeHtml(rightText)}</span>
+                  ${ignoreBtn}
                 </div>
               </div>
-              <div class="ov-score-right">
-                <span class="ov-delta-pill neg mono">${escapeHtml(rightText)}</span>
-                ${ignoreBtn}
-              </div>
+              ${hasDrawer ? renderDroppedListenersDrawer(droppedListeners, item.track) : ''}
             </div>
           `;
         }).join('');
 
+        cutEl.querySelectorAll('.ov-score-item.expandable > .ov-score-row').forEach(rowEl => {
+          rowEl.addEventListener('click', () => {
+            const parent = rowEl.closest('.ov-score-item');
+            const drawer = parent?.querySelector('.drop-inspect-drawer');
+            if (!drawer) return;
+            const isOpening = drawer.classList.contains('hidden');
+            drawer.classList.toggle('hidden', !isOpening);
+            parent.classList.toggle('is-open', isOpening);
+          });
+        });
+        bindDroppedListenerDrawerActions(cutEl);
+
         cutEl.querySelectorAll('.ov-ignore-track-btn').forEach(btn => {
-          btn.addEventListener('click', async () => {
+          btn.addEventListener('click', async e => {
+            e.stopPropagation();
             const track = btn.getAttribute('data-ignore-track');
             if (!track) return;
             btn.disabled = true;
@@ -3876,55 +3978,147 @@
           ? `<span style="color:var(--text-muted);font-size:11px">(Min ${formatDurationHuman(song.minStationStaySec)} • Max ${formatDurationHuman(song.maxStationStaySec)})</span>`
           : '';
 
+        const droppedListeners = Array.isArray(song.droppedListeners) ? song.droppedListeners : [];
+        const hasDrawer = droppedListeners.length > 0;
+        const drawerHtml = hasDrawer
+          ? `<div class="drop-inspect-drawer hidden">
+              <div class="drop-inspect-head">
+                <span>Listeners who left during this track (${droppedListeners.length})</span>
+                <span>Click IP for Dossier &bull; 🚫 to flag bot</span>
+              </div>
+              ${droppedListeners.map(l => {
+                const loc = l.city && l.city !== l.countryName && !l.city.startsWith('Unresolved')
+                  ? `${l.city}, ${l.countryName || l.countryCode}`
+                  : (l.countryName || l.countryCode || 'Unknown');
+                const nameBadge = l.friendlyName ? `<span class="drop-tag-pill">${escapeHtml(l.friendlyName)}</span>` : '';
+                const cloudPill = l.isCloud ? `<span class="plr-cloud-pill" title="Cloud / Datacenter ISP">☁️ Cloud/DC</span>` : '';
+                const exitStr = l.exitProgressSec > 0 ? `at ${formatDurationClock(l.exitProgressSec)}` : '';
+                const stayStr = l.staySec > 0 ? `stayed ${formatDurationHuman(l.staySec)}` : '';
+                const metaParts = [l.player || 'Audio Client', stayStr, exitStr, l.leftAt ? formatRelativeTime(l.leftAt) : ''].filter(Boolean).join(' • ');
+                return `
+                  <div class="drop-inspect-row">
+                    <div class="drop-inspect-left">
+                      ${renderCountryFlag(l.countryCode, l.countryName, 14)}
+                      ${nameBadge}
+                      <button type="button" class="plr-ip-link mono" data-drop-inspect-ip="${escapeHtml(l.ip)}" title="Open Listener Dossier for ${escapeHtml(l.ip)}">${escapeHtml(l.ip)}</button>
+                      <span class="drop-inspect-loc">${escapeHtml(loc)}</span>
+                      ${l.isp ? `<span class="plr-ip-isp" title="${escapeHtml(l.isp)}">• ${escapeHtml(l.isp)}</span>` : ''}
+                      ${cloudPill}
+                    </div>
+                    <div class="drop-inspect-right">
+                      <span class="drop-inspect-meta mono">${escapeHtml(metaParts)}</span>
+                      <button type="button" class="btn drop-flag-bot-btn" data-drop-bot-ip="${escapeHtml(l.ip)}" data-drop-bot-track="${escapeHtml(song.track)}" title="Flag ${escapeHtml(l.ip)} as Bot / Ripper">🚫 Bot</button>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>`
+          : '';
+
         return `
-          <div class="event-row detractor-row" style="padding:10px 14px;display:flex;align-items:center;justify-content:space-between;gap:12px;background:var(--bg-canvas);border:1px solid var(--border-subtle);border-radius:6px">
-            <div style="display:flex;align-items:flex-start;gap:12px;min-width:0;flex:1">
-              <span class="mono" style="font-weight:700;font-size:13px;color:${rankColor};background:${rankBg};border:1px solid ${rankBorder};border-radius:4px;padding:2px 7px;width:30px;text-align:center;flex-shrink:0">#${song.rank}</span>
-              <div style="min-width:0;flex:1">
-                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                  <span style="font-size:13.5px;font-weight:600;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:440px" title="${escapeHtml(song.track)}">
-                    🎵 ${escapeHtml(song.track)}
-                  </span>
-                  <span class="mount-tag" style="background:hsla(355,84%,60%,0.15);color:hsl(355,95%,80%);border-color:hsla(355,80%,65%,0.3);font-size:11px;font-weight:600">
-                    📉 ${song.uniqueIps} unique listener IP${song.uniqueIps === 1 ? '' : 's'}
-                  </span>
-                  ${timingBadgesHtml}
-                </div>
+          <div class="detractor-item-wrap${hasDrawer ? ' expandable' : ''}">
+            <div class="event-row detractor-row${hasDrawer ? ' is-clickable' : ''}" ${hasDrawer ? 'title="Click to inspect the exact listeners who left during this song"' : ''} style="padding:10px 14px;display:flex;align-items:center;justify-content:space-between;gap:12px;background:var(--bg-canvas);border:1px solid var(--border-subtle);border-radius:6px">
+              <div style="display:flex;align-items:flex-start;gap:12px;min-width:0;flex:1">
+                <span class="mono" style="font-weight:700;font-size:13px;color:${rankColor};background:${rankBg};border:1px solid ${rankBorder};border-radius:4px;padding:2px 7px;width:30px;text-align:center;flex-shrink:0">#${song.rank}</span>
+                <div style="min-width:0;flex:1">
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                    <span style="font-size:13.5px;font-weight:600;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:440px" title="${escapeHtml(song.track)}">
+                      🎵 ${escapeHtml(song.track)}
+                    </span>
+                    <span class="mount-tag" style="background:hsla(355,84%,60%,0.15);color:hsl(355,95%,80%);border-color:hsla(355,80%,65%,0.3);font-size:11px;font-weight:600">
+                      📉 ${song.uniqueIps} unique listener${song.uniqueIps === 1 ? '' : 's'}
+                    </span>
+                    ${timingBadgesHtml}
+                    ${hasDrawer ? '<span class="drop-expand-hint mono">▾ who left?</span>' : ''}
+                  </div>
 
-                <div style="display:flex;align-items:center;gap:14px;margin-top:5px;font-size:12px;color:var(--text-secondary);flex-wrap:wrap">
-                  <div>
-                    ⏱️ Playtime when left: <strong class="mono" style="color:var(--accent-amber);font-weight:600">${song.avgPlaytimeWhenLeftSec > 0 ? formatDurationClock(song.avgPlaytimeWhenLeftSec) : '--:--'}</strong>
-                    <span style="color:var(--text-muted);font-size:11px">${song.avgPlaytimeWhenLeftSec > 0 ? `(${formatDurationHuman(song.avgPlaytimeWhenLeftSec)} into track)` : ''}</span>
+                  <div style="display:flex;align-items:center;gap:14px;margin-top:5px;font-size:12px;color:var(--text-secondary);flex-wrap:wrap">
+                    <div>
+                      ⏱️ Playtime when left: <strong class="mono" style="color:var(--accent-amber);font-weight:600">${song.avgPlaytimeWhenLeftSec > 0 ? formatDurationClock(song.avgPlaytimeWhenLeftSec) : '--:--'}</strong>
+                      <span style="color:var(--text-muted);font-size:11px">${song.avgPlaytimeWhenLeftSec > 0 ? `(${formatDurationHuman(song.avgPlaytimeWhenLeftSec)} into track)` : ''}</span>
+                    </div>
+                    <div>
+                      📻 Previous station stay: <strong class="mono" style="color:var(--accent-emerald);font-weight:600">${formatDurationHuman(song.avgStationStaySec)}</strong>
+                      ${minMaxStay}
+                    </div>
+                    <div>
+                      📉 Total listening lost: <strong class="mono" style="color:var(--text-primary);font-weight:600">${(song.totalLostListeningSec / 3600).toFixed(2)} hrs</strong>
+                    </div>
                   </div>
-                  <div>
-                    📻 Previous station stay: <strong class="mono" style="color:var(--accent-emerald);font-weight:600">${formatDurationHuman(song.avgStationStaySec)}</strong>
-                    ${minMaxStay}
-                  </div>
-                  <div>
-                    📉 Total listening lost: <strong class="mono" style="color:var(--text-primary);font-weight:600">${(song.totalLostListeningSec / 3600).toFixed(2)} hrs</strong>
-                  </div>
-                </div>
 
-                <!-- Relative Intensity Meter -->
-                <div style="width:100%;height:3px;background:hsla(210,20%,90%,0.08);border-radius:2px;margin-top:7px;overflow:hidden">
-                  <div style="width:${pctOfTop}%;height:100%;background:linear-gradient(90deg, var(--accent-amber), var(--accent-crimson));border-radius:2px"></div>
+                  <!-- Relative Intensity Meter -->
+                  <div style="width:100%;height:3px;background:hsla(210,20%,90%,0.08);border-radius:2px;margin-top:7px;overflow:hidden">
+                    <div style="width:${pctOfTop}%;height:100%;background:linear-gradient(90deg, var(--accent-amber), var(--accent-crimson));border-radius:2px"></div>
+                  </div>
                 </div>
               </div>
-            </div>
 
-            <div style="display:flex;align-items:center;gap:10px;flex-shrink:0">
-              <div style="text-align:right" class="mono">
-                <div style="font-size:13.5px;font-weight:700;color:var(--accent-crimson)">${song.uniqueIps} Unique IP${song.uniqueIps === 1 ? '' : 's'}</div>
-                <div style="font-size:11px;color:var(--text-muted);margin-top:3px">${formatRelativeTime(song.lastDropTs)}</div>
+              <div style="display:flex;align-items:center;gap:10px;flex-shrink:0">
+                <div style="text-align:right" class="mono">
+                  <div style="font-size:13.5px;font-weight:700;color:var(--accent-crimson)">${song.uniqueIps} Unique</div>
+                  <div style="font-size:11px;color:var(--text-muted);margin-top:3px">${formatRelativeTime(song.lastDropTs)}</div>
+                </div>
+                <button type="button" class="btn ignore-detractor-btn" data-track="${escapeHtml(song.track)}" title="Exclude &quot;${escapeHtml(song.track)}&quot; from detractor stats (e.g. downtime / test placeholder)" style="padding:4px 8px;font-size:11px;border-color:hsla(355,84%,60%,0.3);color:hsl(355,95%,80%);background:hsla(355,84%,60%,0.1)">
+                  🚫 Exclude
+                </button>
               </div>
-              <button type="button" class="btn ignore-detractor-btn" data-track="${escapeHtml(song.track)}" title="Exclude &quot;${escapeHtml(song.track)}&quot; from detractor stats (e.g. downtime / test placeholder)" style="padding:4px 8px;font-size:11px;border-color:hsla(355,84%,60%,0.3);color:hsl(355,95%,80%);background:hsla(355,84%,60%,0.1)">
-                🚫 Exclude
-              </button>
             </div>
+            ${drawerHtml}
           </div>
         `;
       })
       .join('');
+
+    listEl.querySelectorAll('.detractor-item-wrap.expandable > .detractor-row').forEach(rowEl => {
+      rowEl.addEventListener('click', () => {
+        const parent = rowEl.closest('.detractor-item-wrap');
+        const drawer = parent?.querySelector('.drop-inspect-drawer');
+        if (!drawer) return;
+        const isOpening = drawer.classList.contains('hidden');
+        drawer.classList.toggle('hidden', !isOpening);
+        parent.classList.toggle('is-open', isOpening);
+      });
+    });
+
+    listEl.querySelectorAll('[data-drop-inspect-ip]').forEach(btn => {
+      btn.addEventListener('click', e => {
+        e.stopPropagation();
+        const ip = btn.getAttribute('data-drop-inspect-ip');
+        if (ip) openIpInspector(ip);
+      });
+    });
+
+    listEl.querySelectorAll('[data-drop-bot-ip]').forEach(btn => {
+      btn.addEventListener('click', async e => {
+        e.stopPropagation();
+        const ip = btn.getAttribute('data-drop-bot-ip');
+        const track = btn.getAttribute('data-drop-bot-track') || '';
+        if (!ip) return;
+        btn.disabled = true;
+        btn.textContent = '...';
+        try {
+          const res = await fetch(`/api/ip/${encodeURIComponent(ip)}/bot`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              isBot: true,
+              reason: track ? `Flagged as Bot from Top & Flop (${track})` : 'Flagged as Bot from Top & Flop',
+            }),
+          });
+          const d = await res.json();
+          if (d.ok) {
+            showToast(`Flagged ${ip} as Bot — removed from drop-offs & charts`);
+            await fetchDashboard();
+          } else {
+            btn.disabled = false;
+            btn.textContent = '🚫 Bot';
+          }
+        } catch (_) {
+          btn.disabled = false;
+          btn.textContent = '🚫 Bot';
+        }
+      });
+    });
 
     // Attach click handlers to row exclude buttons
     listEl.querySelectorAll('.ignore-detractor-btn').forEach(btn => {
