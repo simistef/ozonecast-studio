@@ -366,7 +366,10 @@ try {
        OR LOWER(user_agent) LIKE '%chatgpt-user%'
        OR LOWER(user_agent) LIKE '%anthropic-ai%'
        OR LOWER(user_agent) LIKE '%cohere-ai%'
-       OR LOWER(user_agent) LIKE '%meta-externalagent%';
+       OR LOWER(user_agent) LIKE '%meta-externalagent%'
+       OR LOWER(user_agent) LIKE '%tunein-dirmon%'
+       OR LOWER(user_agent) LIKE '%tunein-monitor%'
+       OR LOWER(user_agent) LIKE '%dirmon%';
   `);
 } catch (_) {}
 
@@ -3415,6 +3418,9 @@ function classifyBotCategory(bot) {
     return byId('rippers');
   }
   if (
+    ua.includes('tunein-dirmon') ||
+    ua.includes('tunein-monitor') ||
+    ua.includes('dirmon') ||
     ua.includes('onlineradiobox') ||
     ua.includes('hisbot') ||
     ua.includes('radio-browser') ||
@@ -3423,6 +3429,7 @@ function classifyBotCategory(bot) {
     ua.includes('vtuner') ||
     ua.includes('(+http') ||
     player.includes('onlineradiobox') ||
+    player.includes('dirmon') ||
     player.includes('directory')
   ) {
     return byId('aggregators');
@@ -3520,6 +3527,9 @@ function getBotActivity(rangeMinutes = 1440, sourceMode = null) {
       OR LOWER(s.user_agent) LIKE '%anthropic-ai%'
       OR LOWER(s.user_agent) LIKE '%cohere-ai%'
       OR LOWER(s.user_agent) LIKE '%meta-externalagent%'
+      OR LOWER(s.user_agent) LIKE '%tunein-dirmon%'
+      OR LOWER(s.user_agent) LIKE '%tunein-monitor%'
+      OR LOWER(s.user_agent) LIKE '%dirmon%'
       OR LOWER(s.user_agent) LIKE '%onlineradiobox%'
       OR LOWER(s.user_agent) LIKE '%hisbot%'
       OR LOWER(s.user_agent) LIKE '%uptime%'

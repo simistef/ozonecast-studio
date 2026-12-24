@@ -266,8 +266,19 @@ function parseUserAgent(uaRaw) {
     channel = 'Bot / Monitor';
     formFactor = 'Bot';
     isRipper = true;
-  } else if (lower.includes('radio-browser') || lower.includes('streamcheck') || lower.includes('icecastcheck') || lower.includes('vtuner')) {
-    player = 'Directory Indexer / Stream Check';
+  } else if (
+    lower.includes('tunein-dirmon') ||
+    lower.includes('tunein-monitor') ||
+    lower.includes('tuneinbot') ||
+    lower.includes('dirmon') ||
+    lower.includes('radio-browser') ||
+    lower.includes('streamcheck') ||
+    lower.includes('icecastcheck') ||
+    lower.includes('vtuner')
+  ) {
+    player = lower.includes('tunein')
+      ? 'TuneIn Directory Monitor (DirMon)'
+      : 'Directory Indexer / Stream Check';
     category = 'Bot / Ripper';
     os = 'Aggregator Bot';
     osDetail = 'Aggregator Bot';
