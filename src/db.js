@@ -232,6 +232,7 @@ const DEFAULT_CONFIG = {
   apiKey: process.env.API_KEY || '',
   apiCorsOrigin: process.env.API_CORS_ORIGIN || '*',
   autoBotEnabled: process.env.AUTO_BOT_ENABLED !== 'false',
+  autoBotCloudProbes: process.env.AUTO_BOT_CLOUD_PROBES !== 'false',
   autoBotMinSessions: parseInt(process.env.AUTO_BOT_MIN_SESSIONS || '8', 10) || 8,
   autoBotMaxAvgSec: parseInt(process.env.AUTO_BOT_MAX_AVG_SEC || '15', 10) || 15,
   autoBotMaxSessionSec: parseInt(process.env.AUTO_BOT_MAX_SESSION_SEC || '45', 10) || 45,
@@ -2709,16 +2710,26 @@ function setBotIp(ip, isBot, reason = '') {
 let lastAutoBotReconcileTs = 0;
 let lastAutoBotReconcileMode = '';
 
+function isCloudIsp(ispRaw, asOrgRaw = '') {
+  const text = `${ispRaw || ''} ${asOrgRaw || ''}`.toLowerCase();
+  if (!text.trim()) return false;
+  if (text.includes('google fiber')) return false;
+  return /\b(amazon|aws|digitalocean|hetzner|ovh|ovhcloud|microsoft|azure|oracle|linode|akamai|vultr|choopa|alibaba|aliyun|tencent|m247|datacamp|leaseweb|contabo|scaleway|cloudflare|fastly|rackspace|softlayer|equinix|hosting|datacenter|data center|vps|cloud|server|colocation|colo|cdn77|gcore|kamatera|upcloud|ionos|1&1|strato|netcup|fly\.io|render|heroku)\b/i.test(text)
+    || (text.includes('google') && (text.includes('cloud') || text.includes('llc')));
+}
+
 /**
  * Behavioral Bot Detector:
- * Automatically identifies IPs that repeatedly connect for only a few seconds
- * (e.g. >= minSessions completed sessions, low average duration, low max session duration,
- * and >= 85% of completed sessions strictly short).
+ * 1. Repeated Short-Session Probes: IPs that repeatedly connect for only a few seconds
+ *    (>= minSessions completed sessions, low avg duration, low max duration, >= 85% short).
+ * 2. Cloud / Datacenter Directory Probes: Radio directory verifiers (e.g. TuneIn Radio)
+ *    connecting from rotating Cloud/Datacenter IPs (e.g. AWS us-west-2 in Boardman, US)
+ *    for short health checks (<= 10 minutes max session duration).
  * Safety guards:
  * - Never flags tagged listener IPs (ip_aliases with non-empty friendly_name)
  * - Never flags Station Admin ("Me") IPs
  * - Never flags allowlisted IPs (bot_ip_allowlist, added automatically on manual unmark)
- * - Never flags any IP that has ever had a long listening session (> maxSessionSec)
+ * - Never flags any IP that has ever had a long listening session (> maxSessionSec / > 600s)
  */
 function reconcileAutoDetectedBots(sourceMode = 'live', options = {}) {
   const mode = sourceMode === 'imported' ? 'live' : (sourceMode || 'live');
@@ -2727,45 +2738,22 @@ function reconcileAutoDetectedBots(sourceMode = 'live', options = {}) {
   const cfg = getConfig();
 
   const enabled = cfg.autoBotEnabled !== false;
+  const cloudProbesEnabled = cfg.autoBotCloudProbes !== false;
   const minSessions = Math.max(3, Math.min(200, Number(cfg.autoBotMinSessions) || 8));
   const maxAvgSec = Math.max(3, Math.min(120, Number(cfg.autoBotMaxAvgSec) || 15));
   const maxSessionSec = Math.max(maxAvgSec * 2, Math.min(300, Number(cfg.autoBotMaxSessionSec) || 45));
   const shortCutoffSec = Math.max(20, Math.round(maxAvgSec * 1.5));
-  const thresholds = { enabled, minSessions, maxAvgSec, maxSessionSec };
+  const thresholds = { enabled, cloudProbesEnabled, minSessions, maxAvgSec, maxSessionSec };
 
-  if (!enabled && !options.ignoreEnabled) {
-    return { ok: true, enabled: false, flaggedCount: 0, flaggedIps: [], thresholds };
+  if (!enabled && !cloudProbesEnabled && !options.ignoreEnabled) {
+    return { ok: true, enabled: false, cloudProbesEnabled: false, flaggedCount: 0, flaggedIps: [], thresholds };
   }
 
   if (!force && mode === lastAutoBotReconcileMode && now - lastAutoBotReconcileTs < 60000) {
-    return { ok: true, enabled, throttled: true, flaggedCount: 0, flaggedIps: [], thresholds };
+    return { ok: true, enabled, cloudProbesEnabled, throttled: true, flaggedCount: 0, flaggedIps: [], thresholds };
   }
 
   try {
-    const candidates = db.prepare(`
-      SELECT
-        ls.ip,
-        SUM(CASE WHEN ls.is_active = 0 THEN 1 ELSE 0 END) as completed_sessions,
-        AVG(CASE WHEN ls.is_active = 0 THEN ls.duration_seconds END) as avg_completed_sec,
-        MAX(ls.duration_seconds) as max_duration_sec,
-        SUM(CASE WHEN ls.is_active = 0 AND ls.duration_seconds <= ? THEN 1 ELSE 0 END) as short_completed_sessions,
-        MAX(ls.user_agent) as sample_ua,
-        MAX(ls.player) as sample_player,
-        MAX(ls.country_code) as sample_cc,
-        MAX(ls.city) as sample_city
-      FROM listener_sessions ls
-      WHERE ls.source_mode = ?
-        AND ls.ip NOT IN (SELECT ip FROM bot_ips)
-        AND ls.ip NOT IN (SELECT ip FROM bot_ip_allowlist)
-        AND ls.ip NOT IN (${ADMIN_IP_SUBQUERY})
-        AND ls.ip NOT IN (SELECT ip FROM ip_aliases WHERE TRIM(COALESCE(friendly_name, '')) != '')
-      GROUP BY ls.ip
-      HAVING completed_sessions >= ?
-        AND avg_completed_sec <= ?
-        AND max_duration_sec <= ?
-        AND (CAST(short_completed_sessions AS REAL) / completed_sessions) >= 0.85
-    `).all(shortCutoffSec, mode, minSessions, maxAvgSec, maxSessionSec);
-
     const insertBotStmt = db.prepare(`
       INSERT OR IGNORE INTO bot_ips (ip, reason, created_at)
       VALUES (?, ?, ?)
@@ -2777,38 +2765,148 @@ function reconcileAutoDetectedBots(sourceMode = 'live', options = {}) {
     `);
 
     const flaggedIps = [];
-    for (const row of candidates) {
-      const completed = Number(row.completed_sessions) || 0;
-      const avgSec = Math.round(Number(row.avg_completed_sec) || 0);
-      const maxSec = Math.round(Number(row.max_duration_sec) || 0);
-      const reason = `Auto-detected (Short Probes): ${completed} sessions, avg ${avgSec}s (max ${maxSec}s)`;
+    const flaggedSet = new Set();
 
-      const info = insertBotStmt.run(row.ip, reason, now);
-      updateSessionsStmt.run(row.ip);
+    // Rule 1: Repeated short-session probes (e.g. 1-15s crawlers/monitors)
+    if (enabled || options.ignoreEnabled) {
+      const candidates = db.prepare(`
+        SELECT
+          ls.ip,
+          SUM(CASE WHEN ls.is_active = 0 THEN 1 ELSE 0 END) as completed_sessions,
+          AVG(CASE WHEN ls.is_active = 0 THEN ls.duration_seconds END) as avg_completed_sec,
+          MAX(ls.duration_seconds) as max_duration_sec,
+          SUM(CASE WHEN ls.is_active = 0 AND ls.duration_seconds <= ? THEN 1 ELSE 0 END) as short_completed_sessions,
+          MAX(ls.user_agent) as sample_ua,
+          MAX(ls.player) as sample_player,
+          MAX(ls.country_code) as sample_cc,
+          MAX(ls.city) as sample_city
+        FROM listener_sessions ls
+        WHERE ls.source_mode = ?
+          AND ls.ip NOT IN (SELECT ip FROM bot_ips)
+          AND ls.ip NOT IN (SELECT ip FROM bot_ip_allowlist)
+          AND ls.ip NOT IN (${ADMIN_IP_SUBQUERY})
+          AND ls.ip NOT IN (SELECT ip FROM ip_aliases WHERE TRIM(COALESCE(friendly_name, '')) != '')
+        GROUP BY ls.ip
+        HAVING completed_sessions >= ?
+          AND avg_completed_sec <= ?
+          AND max_duration_sec <= ?
+          AND (CAST(short_completed_sessions AS REAL) / completed_sessions) >= 0.85
+      `).all(shortCutoffSec, mode, minSessions, maxAvgSec, maxSessionSec);
 
-      if (info && info.changes > 0) {
-        insertEventStmt.run(
-          now,
-          'bot_auto_flag',
-          row.ip,
-          row.sample_cc || '',
-          row.sample_city || '',
-          row.sample_player || 'Short-Session Probe',
-          avgSec,
-          `Auto-marked as Bot: ${completed} short sessions (avg ${avgSec}s, max ${maxSec}s)`,
-          '/listen'
-        );
+      for (const row of candidates) {
+        const completed = Number(row.completed_sessions) || 0;
+        const avgSec = Math.round(Number(row.avg_completed_sec) || 0);
+        const maxSec = Math.round(Number(row.max_duration_sec) || 0);
+        const reason = `Auto-detected (Short Probes): ${completed} sessions, avg ${avgSec}s (max ${maxSec}s)`;
+
+        const info = insertBotStmt.run(row.ip, reason, now);
+        updateSessionsStmt.run(row.ip);
+
+        if (info && info.changes > 0) {
+          insertEventStmt.run(
+            now,
+            'bot_auto_flag',
+            row.ip,
+            row.sample_cc || '',
+            row.sample_city || '',
+            row.sample_player || 'Short-Session Probe',
+            avgSec,
+            `Auto-marked as Bot: ${completed} short sessions (avg ${avgSec}s, max ${maxSec}s)`,
+            '/listen'
+          );
+        }
+
+        flaggedSet.add(row.ip);
+        flaggedIps.push({
+          ip: row.ip,
+          sessions: completed,
+          avgDurationSec: avgSec,
+          maxDurationSec: maxSec,
+          userAgent: row.sample_ua || '',
+          player: row.sample_player || '',
+          reason,
+        });
       }
+    }
 
-      flaggedIps.push({
-        ip: row.ip,
-        sessions: completed,
-        avgDurationSec: avgSec,
-        maxDurationSec: maxSec,
-        userAgent: row.sample_ua || '',
-        player: row.sample_player || '',
-        reason,
-      });
+    // Rule 2: Cloud / Datacenter Directory Probes (e.g. TuneIn Radio health checks from AWS Boardman, US)
+    if (cloudProbesEnabled) {
+      const CLOUD_PROBE_MAX_SEC = 600; // 10 min safety cap so any long human VPN session is untouched
+      const cloudCandidates = db.prepare(`
+        SELECT
+          ls.ip,
+          SUM(CASE WHEN ls.is_active = 0 THEN 1 ELSE 0 END) as completed_sessions,
+          AVG(CASE WHEN ls.is_active = 0 THEN ls.duration_seconds END) as avg_completed_sec,
+          MAX(ls.duration_seconds) as max_duration_sec,
+          MAX(ls.user_agent) as sample_ua,
+          MAX(ls.player) as sample_player,
+          COALESCE(MAX(g.country_code), MAX(ls.country_code), '') as sample_cc,
+          COALESCE(MAX(g.city), MAX(ls.city), '') as sample_city,
+          COALESCE(MAX(g.isp), '') as sample_isp,
+          COALESCE(MAX(g.as_org), '') as sample_as_org
+        FROM listener_sessions ls
+        LEFT JOIN ip_geo_cache g ON ls.ip = g.ip
+        WHERE ls.source_mode = ?
+          AND ls.ip NOT IN (SELECT ip FROM bot_ips)
+          AND ls.ip NOT IN (SELECT ip FROM bot_ip_allowlist)
+          AND ls.ip NOT IN (${ADMIN_IP_SUBQUERY})
+          AND ls.ip NOT IN (SELECT ip FROM ip_aliases WHERE TRIM(COALESCE(friendly_name, '')) != '')
+        GROUP BY ls.ip
+        HAVING completed_sessions >= 1
+          AND max_duration_sec <= ?
+      `).all(mode, CLOUD_PROBE_MAX_SEC);
+
+      for (const row of cloudCandidates) {
+        if (flaggedSet.has(row.ip)) continue;
+        const cc = String(row.sample_cc || '').trim().toUpperCase();
+        const city = String(row.sample_city || '').trim();
+        const isAwsBoardman = cc === 'US' && city.toLowerCase() === 'boardman';
+        if (!isCloudIsp(row.sample_isp, row.sample_as_org) && !isAwsBoardman) continue;
+
+        const parsed = parseUserAgent(row.sample_ua || '');
+        const uaLow = String(row.sample_ua || '').toLowerCase();
+        const plrLow = String(row.sample_player || '').toLowerCase();
+        const isDirectoryClient = parsed.channel === 'Radio Directory / App'
+          || uaLow.includes('tunein')
+          || plrLow.includes('tunein');
+        if (!isDirectoryClient) continue;
+
+        const completed = Number(row.completed_sessions) || 0;
+        const avgSec = Math.round(Number(row.avg_completed_sec) || 0);
+        const maxSec = Math.round(Number(row.max_duration_sec) || 0);
+        const ispLabel = row.sample_isp || (isAwsBoardman ? 'AWS us-west-2' : 'Cloud/DC');
+        const locLabel = city ? `${city}, ${cc}` : (cc || 'Cloud');
+        const playerLabel = parsed.player || row.sample_player || 'Directory App';
+        const reason = `Auto-detected (Cloud Directory Probe): ${playerLabel} via ${ispLabel} (${locLabel}) — ${completed} session${completed === 1 ? '' : 's'}, max ${maxSec}s`;
+
+        const info = insertBotStmt.run(row.ip, reason, now);
+        updateSessionsStmt.run(row.ip);
+
+        if (info && info.changes > 0) {
+          insertEventStmt.run(
+            now,
+            'bot_auto_flag',
+            row.ip,
+            cc,
+            city,
+            playerLabel,
+            avgSec,
+            `Auto-marked as Bot (Cloud Directory Probe): ${playerLabel} from ${locLabel} (${ispLabel})`,
+            '/listen'
+          );
+        }
+
+        flaggedSet.add(row.ip);
+        flaggedIps.push({
+          ip: row.ip,
+          sessions: completed,
+          avgDurationSec: avgSec,
+          maxDurationSec: maxSec,
+          userAgent: row.sample_ua || '',
+          player: playerLabel,
+          reason,
+        });
+      }
     }
 
     lastAutoBotReconcileTs = now;
@@ -2817,13 +2915,14 @@ function reconcileAutoDetectedBots(sourceMode = 'live', options = {}) {
     return {
       ok: true,
       enabled,
+      cloudProbesEnabled,
       flaggedCount: flaggedIps.length,
       flaggedIps,
       thresholds,
     };
   } catch (err) {
     console.error('Error in reconcileAutoDetectedBots:', err);
-    return { ok: false, enabled, error: err.message, flaggedCount: 0, flaggedIps: [], thresholds };
+    return { ok: false, enabled, cloudProbesEnabled, error: err.message, flaggedCount: 0, flaggedIps: [], thresholds };
   }
 }
 
@@ -3210,6 +3309,9 @@ function classifyBotCategory(bot) {
   const ua = (bot.userAgent || '').toLowerCase();
   const player = (bot.player || '').toLowerCase();
 
+  if (reason.includes('cloud directory probe')) {
+    return byId('aggregators');
+  }
   if (reason.includes('short probe') || reason.includes('auto-detected')) {
     return byId('short_probes');
   }
@@ -6393,14 +6495,6 @@ function getPlayerGranularIntelligence(rangeMinutes = 10080, sourceMode = 'live'
       return !low.startsWith('/') && !ignoredSet.has(low);
     };
 
-    const isCloudIsp = (ispRaw, asOrgRaw) => {
-      const text = `${ispRaw || ''} ${asOrgRaw || ''}`.toLowerCase();
-      if (!text.trim()) return false;
-      if (text.includes('google fiber')) return false;
-      return /\b(amazon|aws|digitalocean|hetzner|ovh|ovhcloud|microsoft|azure|oracle|linode|akamai|vultr|choopa|alibaba|aliyun|tencent|m247|datacamp|leaseweb|contabo|scaleway|cloudflare|fastly|rackspace|softlayer|equinix|hosting|datacenter|data center|vps|cloud|server|colocation|colo|cdn77|gcore|vultr|kamatera|upcloud|ionos|1&1|strato|netcup|fly\.io|render|heroku|linode)\b/i.test(text)
-        || (text.includes('google') && (text.includes('cloud') || text.includes('llc')));
-    };
-
     const customBotRules = getBotUserAgents();
     const botIpsSet = getBotIpsSet();
     const sessions = db.prepare(`
@@ -7133,6 +7227,7 @@ module.exports = {
   getBotIpRecord,
   isBotIp,
   setBotIp,
+  isCloudIsp,
   reconcileAutoDetectedBots,
   getBotUserAgents,
   matchesCustomBotUa,

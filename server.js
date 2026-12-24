@@ -735,6 +735,7 @@ app.get('/api/dashboard', async (req, res) => {
     botActivity.categories = Array.from(catMap.values()).filter(c => c.totalCount > 0);
     botActivity.autoDetectConfig = {
       enabled: config.autoBotEnabled !== false,
+      cloudProbesEnabled: config.autoBotCloudProbes !== false,
       minSessions: Number(config.autoBotMinSessions) || 8,
       maxAvgSec: Number(config.autoBotMaxAvgSec) || 15,
       maxSessionSec: Number(config.autoBotMaxSessionSec) || 45,
@@ -1004,6 +1005,9 @@ app.post('/api/bots/auto-detect', (req, res) => {
     if (typeof body.enabled === 'boolean') {
       partial.autoBotEnabled = body.enabled;
     }
+    if (typeof body.cloudProbesEnabled === 'boolean') {
+      partial.autoBotCloudProbes = body.cloudProbesEnabled;
+    }
     if (body.minSessions !== undefined) {
       partial.autoBotMinSessions = Math.max(3, Math.min(200, parseInt(body.minSessions, 10) || 8));
     }
@@ -1033,6 +1037,7 @@ app.post('/api/bots/auto-detect', (req, res) => {
       ...result,
       autoDetectConfig: {
         enabled: updatedCfg.autoBotEnabled !== false,
+        cloudProbesEnabled: updatedCfg.autoBotCloudProbes !== false,
         minSessions: Number(updatedCfg.autoBotMinSessions) || 8,
         maxAvgSec: Number(updatedCfg.autoBotMaxAvgSec) || 15,
         maxSessionSec: Number(updatedCfg.autoBotMaxSessionSec) || 45,
@@ -1353,6 +1358,9 @@ app.post('/api/config', async (req, res) => {
   if (typeof body.autoBotEnabled === 'boolean') {
     allowed.autoBotEnabled = body.autoBotEnabled;
   }
+  if (typeof body.autoBotCloudProbes === 'boolean') {
+    allowed.autoBotCloudProbes = body.autoBotCloudProbes;
+  }
   if (body.autoBotMinSessions !== undefined) {
     allowed.autoBotMinSessions = Math.max(3, Math.min(200, parseInt(body.autoBotMinSessions, 10) || 8));
   }
@@ -1367,7 +1375,7 @@ app.post('/api/config', async (req, res) => {
   const apiKey = ensureApiKey();
   schedulePoller();
   await executePollCycle(allowed.sourceMode === 'live');
-  if (updated.autoBotEnabled !== false) {
+  if (updated.autoBotEnabled !== false || updated.autoBotCloudProbes !== false) {
     const mode = latestState.activeSourceMode === 'imported' ? 'live' : (latestState.activeSourceMode || 'live');
     reconcileAutoDetectedBots(mode, { force: true });
   }
@@ -2003,6 +2011,7 @@ app.get('/api/v1/bots', (req, res) => {
       customUserAgentRules,
       autoDetectConfig: {
         enabled: cfg.autoBotEnabled !== false,
+        cloudProbesEnabled: cfg.autoBotCloudProbes !== false,
         minSessions: Number(cfg.autoBotMinSessions) || 8,
         maxAvgSec: Number(cfg.autoBotMaxAvgSec) || 15,
         maxSessionSec: Number(cfg.autoBotMaxSessionSec) || 45,

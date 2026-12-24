@@ -4829,10 +4829,12 @@
     const autoBar = document.getElementById('autoBotRuleBar');
     if (autoCfg && autoBar && !autoBar.contains(document.activeElement)) {
       const enabledEl = document.getElementById('autoBotEnabledToggle');
+      const cloudEl = document.getElementById('autoBotCloudProbesToggle');
       const minSessEl = document.getElementById('autoBotMinSessionsInput');
       const maxAvgEl = document.getElementById('autoBotMaxAvgSecInput');
       const maxSingleEl = document.getElementById('autoBotMaxSessionSecInput');
       if (enabledEl) enabledEl.checked = autoCfg.enabled !== false;
+      if (cloudEl) cloudEl.checked = autoCfg.cloudProbesEnabled !== false;
       if (minSessEl && autoCfg.minSessions !== undefined) minSessEl.value = autoCfg.minSessions;
       if (maxAvgEl && autoCfg.maxAvgSec !== undefined) maxAvgEl.value = autoCfg.maxAvgSec;
       if (maxSingleEl && autoCfg.maxSessionSec !== undefined) maxSingleEl.value = autoCfg.maxSessionSec;
@@ -6007,6 +6009,7 @@
 
     async function saveAndRunAutoBotScan() {
       const enabled = document.getElementById('autoBotEnabledToggle')?.checked !== false;
+      const cloudProbesEnabled = document.getElementById('autoBotCloudProbesToggle')?.checked !== false;
       const minSessions = Math.max(3, Math.min(200, parseInt(document.getElementById('autoBotMinSessionsInput')?.value, 10) || 8));
       const maxAvgSec = Math.max(3, Math.min(120, parseInt(document.getElementById('autoBotMaxAvgSecInput')?.value, 10) || 15));
       const maxSessionSec = Math.max(10, Math.min(300, parseInt(document.getElementById('autoBotMaxSessionSecInput')?.value, 10) || 45));
@@ -6020,7 +6023,7 @@
         const res = await fetch('/api/bots/auto-detect', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ enabled, minSessions, maxAvgSec, maxSessionSec }),
+          body: JSON.stringify({ enabled, cloudProbesEnabled, minSessions, maxAvgSec, maxSessionSec }),
         });
         const data = await res.json();
         if (!data.ok) {
@@ -6028,12 +6031,12 @@
           return;
         }
         const n = Number(data.flaggedCount) || 0;
-        if (!enabled) {
-          showToast('Auto-flagging short-session probes disabled');
+        if (!enabled && !cloudProbesEnabled) {
+          showToast('Automatic bot probe detection disabled');
         } else if (n > 0) {
-          showToast(`Auto-bot scan: marked ${n} short-session probe IP${n === 1 ? '' : 's'} as bots`);
+          showToast(`Auto-bot scan: marked ${n} probe IP${n === 1 ? '' : 's'} as bots`);
         } else {
-          showToast('Auto-bot rules saved — no new short-session probes found');
+          showToast('Auto-bot rules saved — no new probes found');
         }
         await fetchDashboard();
       } catch (err) {
@@ -6048,6 +6051,7 @@
 
     document.getElementById('runAutoBotScanBtn')?.addEventListener('click', saveAndRunAutoBotScan);
     document.getElementById('autoBotEnabledToggle')?.addEventListener('change', saveAndRunAutoBotScan);
+    document.getElementById('autoBotCloudProbesToggle')?.addEventListener('change', saveAndRunAutoBotScan);
 
     // Theme Switcher (Auto based on time of day, Day / White, Dark)
     document.getElementById('themeSwitchGroup')?.addEventListener('click', e => {

@@ -1400,10 +1400,16 @@
 
       <div id="autoBotRuleBar" class="auto-bot-bar">
         <div class="auto-bot-bar-main">
-          <label class="auto-bot-toggle" title="Automatically mark IPs that repeatedly connect for just a few seconds as Bots">
-            <input type="checkbox" id="autoBotEnabledToggle" checked />
-            <span>🔁 Auto-Flag Short Probes</span>
-          </label>
+          <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
+            <label class="auto-bot-toggle" title="Automatically mark IPs that repeatedly connect for just a few seconds as Bots">
+              <input type="checkbox" id="autoBotEnabledToggle" checked />
+              <span>🔁 Auto-Flag Short Probes</span>
+            </label>
+            <label class="auto-bot-toggle" title="Automatically mark Radio Directory verifiers (e.g. TuneIn Radio) connecting from Cloud/Datacenter IPs like AWS Boardman, US for ≤ 10 min as Bots">
+              <input type="checkbox" id="autoBotCloudProbesToggle" checked />
+              <span>☁️ Cloud Directory Probes</span>
+            </label>
+          </div>
           <div class="auto-bot-fields">
             <label class="auto-bot-field" title="Minimum completed sessions before flagging an IP">
               <span>Min sessions</span>
@@ -1423,7 +1429,7 @@
           </button>
         </div>
         <div class="auto-bot-hint">
-          Safety guards: Tagged listeners (e.g. <code>Finu</code>) &amp; Station Admin (<code>Me</code>) are never auto-flagged, and manually unmarking any IP permanently allowlists it.
+          Safety guards: Tagged listeners (e.g. <code>Finu</code>), Station Admin (<code>Me</code>), and long sessions (&gt;10m) are never auto-flagged. Unmarking any IP permanently allowlists it.
         </div>
       </div>
 
@@ -1962,6 +1968,6 @@
   <div id="toastRegion" class="toast-region" aria-live="polite"></div>
 
   <script src="/world-map.js?v=29"></script>
-  <script src="/app.js?v=34"></script>
+  <script src="/app.js?v=35"></script>
 </body>
 </html>
