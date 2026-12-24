@@ -150,6 +150,24 @@ db.exec(`
   );
 `);
 
+// Sync any historical listener_sessions that stored approximate offline geoip-lite cities
+// with authoritative high-accuracy entries already present in ip_geo_cache
+try {
+  db.exec(`
+    UPDATE listener_sessions
+    SET city = (SELECT g.city FROM ip_geo_cache g WHERE g.ip = listener_sessions.ip),
+        country_code = (SELECT g.country_code FROM ip_geo_cache g WHERE g.ip = listener_sessions.ip),
+        country_name = (SELECT g.country_name FROM ip_geo_cache g WHERE g.ip = listener_sessions.ip),
+        lat = (SELECT g.lat FROM ip_geo_cache g WHERE g.ip = listener_sessions.ip),
+        lon = (SELECT g.lon FROM ip_geo_cache g WHERE g.ip = listener_sessions.ip)
+    WHERE ip IN (
+      SELECT ip FROM ip_geo_cache
+      WHERE city != '' AND country_code != '' AND country_code != 'UN'
+    )
+    AND city != (SELECT g.city FROM ip_geo_cache g WHERE g.ip = listener_sessions.ip);
+  `);
+} catch (_) {}
+
 const BUILTIN_IGNORED_TRACKS = [
   'Live Broadcast Stream',
   'Live Broadcast',
@@ -1086,11 +1104,11 @@ function getHistoricalBreakdowns(rangeMinutes = 1440, sourceMode = null, exclude
   const query = `
     SELECT
       ls.ip,
-      COALESCE(NULLIF(ls.country_code, ''), igc.country_code, 'UN') AS country_code,
-      COALESCE(NULLIF(ls.country_name, ''), igc.country_name, 'Unknown') AS country_name,
-      COALESCE(NULLIF(ls.city, ''), igc.city, '') AS city,
-      COALESCE(NULLIF(ls.lat, 0), igc.lat, 0) AS lat,
-      COALESCE(NULLIF(ls.lon, 0), igc.lon, 0) AS lon,
+      COALESCE(NULLIF(NULLIF(igc.country_code, ''), 'UN'), NULLIF(ls.country_code, ''), 'UN') AS country_code,
+      COALESCE(NULLIF(NULLIF(igc.country_name, ''), 'Unknown'), NULLIF(ls.country_name, ''), 'Unknown') AS country_name,
+      COALESCE(NULLIF(igc.city, ''), NULLIF(ls.city, ''), '') AS city,
+      COALESCE(NULLIF(igc.lat, 0), NULLIF(ls.lat, 0), 0) AS lat,
+      COALESCE(NULLIF(igc.lon, 0), NULLIF(ls.lon, 0), 0) AS lon,
       ls.user_agent,
       ls.player,
       ls.category,
@@ -1969,7 +1987,7 @@ function reconcileAutoLinkedTags(sourceMode = 'live', options = {}) {
     const dismissedRows = db.prepare('SELECT ip, tag_key FROM dismissed_ip_links').all();
     const dismissedSet = new Set(dismissedRows.map(r => `${r.ip}::${r.tag_key}`));
 
-    const geoRows = db.prepare('SELECT ip, isp, as_org, city, country_code FROM ip_geo_cache').all();
+    const geoRows = db.prepare('SELECT ip, isp, as_org, city, country_code, country_name FROM ip_geo_cache').all();
     const geoByIp = new Map(geoRows.map(r => [r.ip, r]));
 
     // Fetch all human sessions in this sourceMode (fast single scan)
@@ -2013,6 +2031,10 @@ function reconcileAutoLinkedTags(sourceMode = 'live', options = {}) {
     for (const s of allHumanSessions) {
       if (!ipProfiles.has(s.ip)) {
         const g = geoByIp.get(s.ip);
+        const cachedCity = String(g?.city || '').trim();
+        const isGoodCachedCity = cachedCity && cachedCity !== 'Unknown' && cachedCity !== 'Unknown City' && !cachedCity.startsWith('Unresolved');
+        const cachedCc = g?.country_code && g.country_code !== 'UN' ? g.country_code : '';
+        const cachedCn = g?.country_name && g.country_name !== 'Unknown' ? g.country_name : '';
         ipProfiles.set(s.ip, {
           ip: s.ip,
           isTagged: Boolean(aliasesMap[s.ip]?.friendlyName),
@@ -2026,9 +2048,10 @@ function reconcileAutoLinkedTags(sourceMode = 'live', options = {}) {
           primaryPlayer: s.player || 'Audio Client',
           primaryOs: s.os || 'Unknown',
           primaryUa: s.user_agent || '',
-          city: '',
-          countryCode: s.country_code || g?.country_code || 'UN',
-          countryName: s.country_name || 'Unknown',
+          city: isGoodCachedCity ? cachedCity : '',
+          hasAuthoritativeCity: Boolean(isGoodCachedCity),
+          countryCode: cachedCc || s.country_code || 'UN',
+          countryName: cachedCn || s.country_name || 'Unknown',
           isp: (g?.isp || g?.as_org || '').trim().toLowerCase(),
           intervals: [],
         });
@@ -2051,11 +2074,13 @@ function reconcileAutoLinkedTags(sourceMode = 'live', options = {}) {
       p.primaryOs = s.os || p.primaryOs;
       p.primaryUa = s.user_agent || p.primaryUa;
 
-      const candCity = String(s.city || '').trim();
-      const isGoodCity = candCity && candCity !== 'Unknown' && candCity !== 'Unknown City' && !candCity.startsWith('Unresolved');
-      if (isGoodCity) p.city = candCity;
-      if (s.country_code && s.country_code !== 'UN') p.countryCode = s.country_code;
-      if (s.country_name && s.country_name !== 'Unknown') p.countryName = s.country_name;
+      if (!p.hasAuthoritativeCity) {
+        const candCity = String(s.city || '').trim();
+        const isGoodCity = candCity && candCity !== 'Unknown' && candCity !== 'Unknown City' && !candCity.startsWith('Unresolved');
+        if (isGoodCity) p.city = candCity;
+      }
+      if ((!p.countryCode || p.countryCode === 'UN') && s.country_code && s.country_code !== 'UN') p.countryCode = s.country_code;
+      if ((!p.countryName || p.countryName === 'Unknown') && s.country_name && s.country_name !== 'Unknown') p.countryName = s.country_name;
 
       p.intervals.push({ start: sStart, end: sEnd });
     }
@@ -3239,13 +3264,14 @@ function setCachedGeoIp(data) {
       Date.now()
     );
 
-    // Update active or existing sessions for this IP with higher accuracy city and lat/lon if available
+    // Always backfill existing sessions for this IP with authoritative high-accuracy city/country/coords
+    // (overrides approximate offline geoip-lite cities like "Targu Lapus" with ip-api.com's "Râmnicu Vâlcea")
     if (data.city && data.countryCode && data.countryCode !== 'UN') {
       try {
         db.prepare(`
           UPDATE listener_sessions
           SET city = ?, country_code = ?, country_name = ?, lat = ?, lon = ?
-          WHERE ip = ? AND (city = '' OR city = country_name OR city LIKE 'Unresolved%')
+          WHERE ip = ?
         `).run(data.city, data.countryCode, data.countryName, data.lat, data.lon, data.ip);
       } catch (_) {}
     }
@@ -3971,11 +3997,12 @@ function getTopListenerHabitSummary(limit = 10, sourceMode = 'live', options = {
         ls.player,
         ls.category,
         ls.os,
-        ls.city,
-        ls.country_code,
-        ls.country_name
+        COALESCE(NULLIF(igc.city, ''), ls.city) AS city,
+        COALESCE(NULLIF(NULLIF(igc.country_code, ''), 'UN'), ls.country_code) AS country_code,
+        COALESCE(NULLIF(NULLIF(igc.country_name, ''), 'Unknown'), ls.country_name) AS country_name
       FROM listener_sessions ls
       LEFT JOIN ip_aliases ia ON ls.ip = ia.ip
+      LEFT JOIN ip_geo_cache igc ON ls.ip = igc.ip
       WHERE ${humanFilterSql}
         AND ls.ip IN (${placeholders})
       ORDER BY ls.first_seen ASC
@@ -5859,9 +5886,9 @@ function getOriginRotationIntelligence(rangeMinutes = 10080, sourceMode = 'live'
         ${LISTENER_IDENTITY_SQL} as identity_key,
         ls.ip,
         ls.user_agent,
-        ls.country_code,
-        ls.country_name,
-        ls.city,
+        COALESCE(NULLIF(NULLIF(igc.country_code, ''), 'UN'), ls.country_code) AS country_code,
+        COALESCE(NULLIF(NULLIF(igc.country_name, ''), 'Unknown'), ls.country_name) AS country_name,
+        COALESCE(NULLIF(igc.city, ''), ls.city) AS city,
         ls.category,
         ls.player,
         ls.first_seen,
@@ -5871,6 +5898,7 @@ function getOriginRotationIntelligence(rangeMinutes = 10080, sourceMode = 'live'
         ls.last_track
       FROM listener_sessions ls
       LEFT JOIN ip_aliases ia ON ls.ip = ia.ip
+      LEFT JOIN ip_geo_cache igc ON ls.ip = igc.ip
       WHERE ls.source_mode = ?
         AND (? = 0 OR ls.last_seen >= ?)
         AND ls.ip NOT IN (${ADMIN_IP_SUBQUERY})
@@ -6506,9 +6534,9 @@ function getPlayerGranularIntelligence(rangeMinutes = 10080, sourceMode = 'live'
         COALESCE(igc.as_org, '') AS as_org,
         ls.user_agent,
         ls.category,
-        ls.country_code,
-        ls.country_name,
-        ls.city,
+        COALESCE(NULLIF(NULLIF(igc.country_code, ''), 'UN'), ls.country_code) AS country_code,
+        COALESCE(NULLIF(NULLIF(igc.country_name, ''), 'Unknown'), ls.country_name) AS country_name,
+        COALESCE(NULLIF(igc.city, ''), ls.city) AS city,
         ls.first_seen,
         ls.last_seen,
         ls.duration_seconds,
