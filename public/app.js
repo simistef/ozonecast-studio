@@ -41,6 +41,8 @@
   let showTracksSetting = localStorage.getItem('ozonecast_show_tracks') !== '0'; // default true
   // Bot category groups collapsed by default; expanded groups tracked in localStorage
   let expandedBotCategories = new Set(JSON.parse(localStorage.getItem('ozonecast_expanded_bots') || '[]'));
+  const expandedCutDropTracks = new Set();
+  const expandedDetractorDropTracks = new Set();
   let themeMode = localStorage.getItem('ozonecast_theme_mode') || 'auto'; // 'auto' | 'light' | 'dark'
   let frontendPollTimer = null;
   let vuAnimationTimer = null;
@@ -2771,10 +2773,10 @@
       }
     }
 
-    const renderDroppedListenersDrawer = (listeners, trackName) => {
+    const renderDroppedListenersDrawer = (listeners, trackName, isOpen = false) => {
       if (!Array.isArray(listeners) || listeners.length === 0) return '';
       return `
-        <div class="drop-inspect-drawer hidden">
+        <div class="drop-inspect-drawer${isOpen ? '' : ' hidden'}">
           <div class="drop-inspect-head">
             <span>Listeners who left during this track (${listeners.length})</span>
             <span>Click IP for Dossier &bull; 🚫 to flag bot</span>
@@ -2866,6 +2868,8 @@
           const delta = Number(item.totalNetDelta || 0);
           const droppedListeners = !isArtists && Array.isArray(item.droppedListeners) ? item.droppedListeners : [];
           const hasDrawer = droppedListeners.length > 0;
+          const trackKey = String(item.track || '').trim();
+          const isOpen = hasDrawer && expandedCutDropTracks.has(trackKey);
           const rightText = drops > 0
             ? `-${drops} drop${drops === 1 ? '' : 's'}`
             : `${delta} net`;
@@ -2880,13 +2884,13 @@
             ? `<button type="button" class="btn ov-ignore-track-btn" data-ignore-track="${escapeHtml(item.track)}" style="padding:2px 6px;font-size:10.5px;color:var(--text-muted)" title="Ignore placeholder / non-song title">✕</button>`
             : '';
           return `
-            <div class="ov-score-item${hasDrawer ? ' expandable' : ''}">
+            <div class="ov-score-item${hasDrawer ? ' expandable' : ''}${isOpen ? ' is-open' : ''}" data-drop-track="${escapeHtml(trackKey)}">
               <div class="ov-score-row${hasDrawer ? ' is-clickable' : ''}" ${hasDrawer ? 'title="Click to inspect the exact listeners who dropped off during this song"' : ''}>
                 <div class="ov-score-main">
                   <span class="ov-score-rank mono">#${idx + 1}</span>
                   <div class="ov-score-info">
                     <div class="ov-score-name" title="${escapeHtml(label)}">${escapeHtml(label)}</div>
-                    <div class="ov-score-sub mono">${escapeHtml(metaSub)} ${burnoutTag}${hasDrawer ? ' <span class="drop-expand-hint">▾ who left?</span>' : ''}</div>
+                    <div class="ov-score-sub mono">${escapeHtml(metaSub)} ${burnoutTag}${hasDrawer ? ` <span class="drop-expand-hint">${isOpen ? '▴ hide' : '▾ who left?'}</span>` : ''}</div>
                   </div>
                 </div>
                 <div class="ov-score-right">
@@ -2894,7 +2898,7 @@
                   ${ignoreBtn}
                 </div>
               </div>
-              ${hasDrawer ? renderDroppedListenersDrawer(droppedListeners, item.track) : ''}
+              ${hasDrawer ? renderDroppedListenersDrawer(droppedListeners, item.track, isOpen) : ''}
             </div>
           `;
         }).join('');
@@ -2903,10 +2907,17 @@
           rowEl.addEventListener('click', () => {
             const parent = rowEl.closest('.ov-score-item');
             const drawer = parent?.querySelector('.drop-inspect-drawer');
+            const hint = parent?.querySelector('.drop-expand-hint');
+            const trackKey = parent?.getAttribute('data-drop-track') || '';
             if (!drawer) return;
             const isOpening = drawer.classList.contains('hidden');
             drawer.classList.toggle('hidden', !isOpening);
             parent.classList.toggle('is-open', isOpening);
+            if (hint) hint.textContent = isOpening ? '▴ hide' : '▾ who left?';
+            if (trackKey) {
+              if (isOpening) expandedCutDropTracks.add(trackKey);
+              else expandedCutDropTracks.delete(trackKey);
+            }
           });
         });
         bindDroppedListenerDrawerActions(cutEl);
@@ -3980,8 +3991,10 @@
 
         const droppedListeners = Array.isArray(song.droppedListeners) ? song.droppedListeners : [];
         const hasDrawer = droppedListeners.length > 0;
+        const trackKey = String(song.track || '').trim();
+        const isOpen = hasDrawer && expandedDetractorDropTracks.has(trackKey);
         const drawerHtml = hasDrawer
-          ? `<div class="drop-inspect-drawer hidden">
+          ? `<div class="drop-inspect-drawer${isOpen ? '' : ' hidden'}">
               <div class="drop-inspect-head">
                 <span>Listeners who left during this track (${droppedListeners.length})</span>
                 <span>Click IP for Dossier &bull; 🚫 to flag bot</span>
@@ -4016,7 +4029,7 @@
           : '';
 
         return `
-          <div class="detractor-item-wrap${hasDrawer ? ' expandable' : ''}">
+          <div class="detractor-item-wrap${hasDrawer ? ' expandable' : ''}${isOpen ? ' is-open' : ''}" data-drop-track="${escapeHtml(trackKey)}">
             <div class="event-row detractor-row${hasDrawer ? ' is-clickable' : ''}" ${hasDrawer ? 'title="Click to inspect the exact listeners who left during this song"' : ''} style="padding:10px 14px;display:flex;align-items:center;justify-content:space-between;gap:12px;background:var(--bg-canvas);border:1px solid var(--border-subtle);border-radius:6px">
               <div style="display:flex;align-items:flex-start;gap:12px;min-width:0;flex:1">
                 <span class="mono" style="font-weight:700;font-size:13px;color:${rankColor};background:${rankBg};border:1px solid ${rankBorder};border-radius:4px;padding:2px 7px;width:30px;text-align:center;flex-shrink:0">#${song.rank}</span>
@@ -4029,7 +4042,7 @@
                       📉 ${song.uniqueIps} unique listener${song.uniqueIps === 1 ? '' : 's'}
                     </span>
                     ${timingBadgesHtml}
-                    ${hasDrawer ? '<span class="drop-expand-hint mono">▾ who left?</span>' : ''}
+                    ${hasDrawer ? `<span class="drop-expand-hint mono">${isOpen ? '▴ hide' : '▾ who left?'}</span>` : ''}
                   </div>
 
                   <div style="display:flex;align-items:center;gap:14px;margin-top:5px;font-size:12px;color:var(--text-secondary);flex-wrap:wrap">
@@ -4073,10 +4086,17 @@
       rowEl.addEventListener('click', () => {
         const parent = rowEl.closest('.detractor-item-wrap');
         const drawer = parent?.querySelector('.drop-inspect-drawer');
+        const hint = parent?.querySelector('.drop-expand-hint');
+        const trackKey = parent?.getAttribute('data-drop-track') || '';
         if (!drawer) return;
         const isOpening = drawer.classList.contains('hidden');
         drawer.classList.toggle('hidden', !isOpening);
         parent.classList.toggle('is-open', isOpening);
+        if (hint) hint.textContent = isOpening ? '▴ hide' : '▾ who left?';
+        if (trackKey) {
+          if (isOpening) expandedDetractorDropTracks.add(trackKey);
+          else expandedDetractorDropTracks.delete(trackKey);
+        }
       });
     });
 
