@@ -277,6 +277,16 @@ function parseUserAgent(uaRaw) {
   } else if (
     lower.includes('claudebot') ||
     lower.includes('gptbot') ||
+    lower.includes('oai-searchbot') ||
+    lower.includes('chatgpt-user') ||
+    lower.includes('anthropic-ai') ||
+    lower.includes('perplexitybot') ||
+    lower.includes('cohere-ai') ||
+    lower.includes('meta-externalagent') ||
+    lower.includes('ccbot') ||
+    lower.includes('amazonbot') ||
+    lower.includes('diffbot') ||
+    lower.includes('timpibot') ||
     lower.includes('googlebot') ||
     lower.includes('bingbot') ||
     lower.includes('yandexbot') ||
@@ -293,7 +303,7 @@ function parseUserAgent(uaRaw) {
     /\b(bot|crawler|spider)\b/i.test(ua)
   ) {
     const botMatch = ua.match(/([A-Za-z0-9_-]*(?:Bot|Spider|Crawler))\b/i);
-    player = botMatch ? `${botMatch[1]}` : 'Web Crawler Bot';
+    player = botMatch ? `${botMatch[1]}` : (ua.split(/[\s/]/)[0] || 'Web Crawler Bot');
     category = 'Bot / Ripper';
     os = 'Crawler / Bot';
     osDetail = 'Crawler / Bot';
@@ -306,6 +316,22 @@ function parseUserAgent(uaRaw) {
     category = 'Bot / Ripper';
     os = 'Aggregator Bot';
     osDetail = 'Aggregator Bot';
+    channel = 'Bot / Monitor';
+    formFactor = 'Bot';
+    isRipper = true;
+  } else if (
+    lower.includes('asr-multilingual-downloader') ||
+    /(?:^|[\s/_-])downloader(?:$|[\s/])/i.test(ua) ||
+    lower.includes('yt-dlp') ||
+    lower.includes('youtube-dl') ||
+    lower.includes('stream-recorder') ||
+    lower.includes('audio-scraper')
+  ) {
+    const toolName = ua.split(/[\s/]/)[0].replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 36);
+    player = toolName ? `${toolName} (Audio Scraper)` : 'AI / Audio Stream Downloader';
+    category = 'Bot / Ripper';
+    os = 'Scraper / Downloader';
+    osDetail = 'Scraper / Downloader';
     channel = 'Bot / Monitor';
     formFactor = 'Bot';
     isRipper = true;

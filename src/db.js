@@ -355,7 +355,18 @@ try {
        OR LOWER(user_agent) LIKE '%onlineradiobox%'
        OR LOWER(user_agent) LIKE '%crawler%'
        OR LOWER(user_agent) LIKE '%spider%'
-       OR LOWER(user_agent) LIKE '%streamripper%';
+       OR LOWER(user_agent) LIKE '%scraper%'
+       OR LOWER(user_agent) LIKE '%streamripper%'
+       OR LOWER(user_agent) LIKE '%asr-multilingual-downloader%'
+       OR LOWER(user_agent) LIKE '%-downloader%'
+       OR LOWER(user_agent) LIKE '%downloader/%'
+       OR LOWER(user_agent) LIKE '%yt-dlp%'
+       OR LOWER(user_agent) LIKE '%youtube-dl%'
+       OR LOWER(user_agent) LIKE '%stream-recorder%'
+       OR LOWER(user_agent) LIKE '%chatgpt-user%'
+       OR LOWER(user_agent) LIKE '%anthropic-ai%'
+       OR LOWER(user_agent) LIKE '%cohere-ai%'
+       OR LOWER(user_agent) LIKE '%meta-externalagent%';
   `);
 } catch (_) {}
 
@@ -3379,6 +3390,13 @@ function classifyBotCategory(bot) {
   }
   if (
     ua.includes('streamripper') ||
+    ua.includes('asr-multilingual-downloader') ||
+    ua.includes('-downloader') ||
+    ua.includes('downloader/') ||
+    ua.includes('yt-dlp') ||
+    ua.includes('youtube-dl') ||
+    ua.includes('stream-recorder') ||
+    ua.includes('audio-scraper') ||
     ua.includes('curl') ||
     ua.includes('wget') ||
     ua.includes('python') ||
@@ -3390,6 +3408,8 @@ function classifyBotCategory(bot) {
     ua.includes('libwww') ||
     ua.includes('httpclient') ||
     player.includes('streamripper') ||
+    player.includes('audio scraper') ||
+    player.includes('downloader') ||
     player.includes('cli')
   ) {
     return byId('rippers');
@@ -3428,6 +3448,14 @@ function classifyBotCategory(bot) {
   if (
     ua.includes('claudebot') ||
     ua.includes('gptbot') ||
+    ua.includes('oai-searchbot') ||
+    ua.includes('chatgpt-user') ||
+    ua.includes('anthropic-ai') ||
+    ua.includes('perplexitybot') ||
+    ua.includes('cohere-ai') ||
+    ua.includes('meta-externalagent') ||
+    ua.includes('ccbot') ||
+    ua.includes('amazonbot') ||
     ua.includes('googlebot') ||
     ua.includes('bingbot') ||
     ua.includes('yandex') ||
@@ -3482,6 +3510,16 @@ function getBotActivity(rangeMinutes = 1440, sourceMode = null) {
       OR LOWER(s.user_agent) LIKE '%spider%'
       OR LOWER(s.user_agent) LIKE '%scraper%'
       OR LOWER(s.user_agent) LIKE '%streamripper%'
+      OR LOWER(s.user_agent) LIKE '%asr-multilingual-downloader%'
+      OR LOWER(s.user_agent) LIKE '%-downloader%'
+      OR LOWER(s.user_agent) LIKE '%downloader/%'
+      OR LOWER(s.user_agent) LIKE '%yt-dlp%'
+      OR LOWER(s.user_agent) LIKE '%youtube-dl%'
+      OR LOWER(s.user_agent) LIKE '%stream-recorder%'
+      OR LOWER(s.user_agent) LIKE '%chatgpt-user%'
+      OR LOWER(s.user_agent) LIKE '%anthropic-ai%'
+      OR LOWER(s.user_agent) LIKE '%cohere-ai%'
+      OR LOWER(s.user_agent) LIKE '%meta-externalagent%'
       OR LOWER(s.user_agent) LIKE '%onlineradiobox%'
       OR LOWER(s.user_agent) LIKE '%hisbot%'
       OR LOWER(s.user_agent) LIKE '%uptime%'
