@@ -34,6 +34,14 @@ function sanitizeDirectoryUrls(input = {}) {
   if (!anyConfigured) {
     return { ...DEFAULT_DIRECTORY_URLS };
   }
+  // Also recover from the earlier 5-field blank save where the original 5 keys were stored as ""
+  const legacyKeys = ['onlineradiobox', 'tunein', 'radioexpert', 'radiobrowser', 'streema'];
+  const allLegacyBlank = legacyKeys.every(k => input[k] === '');
+  if (allLegacyBlank) {
+    for (const k of legacyKeys) {
+      out[k] = DEFAULT_DIRECTORY_URLS[k];
+    }
+  }
   return out;
 }
 

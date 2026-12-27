@@ -7853,6 +7853,7 @@
     const toggleCfgBtn = document.getElementById('toggleDirConfigBtn');
     const cfgPanel = document.getElementById('dirConfigPanel');
     const cancelBtn = document.getElementById('cancelDirConfigBtn');
+    const resetBtn = document.getElementById('resetDirConfigBtn');
     const saveBtn = document.getElementById('saveDirConfigBtn');
     const statusEl = document.getElementById('dirConfigStatus');
 
@@ -7863,6 +7864,33 @@
     });
     cancelBtn?.addEventListener('click', () => {
       cfgPanel?.classList.add('hidden');
+    });
+    resetBtn?.addEventListener('click', async () => {
+      if (resetBtn) {
+        resetBtn.disabled = true;
+        resetBtn.textContent = 'Restoring...';
+      }
+      if (statusEl) statusEl.textContent = 'Restoring all default OZONE.fm directory URLs...';
+      try {
+        const resp = await fetch('/api/directories/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ urls: {} }),
+        });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const data = await resp.json();
+        renderDirectoriesView(data);
+        cfgPanel?.classList.add('hidden');
+        showToast('Restored all default radio directories', 'success');
+      } catch (err) {
+        if (statusEl) statusEl.textContent = `Restore failed: ${err.message}`;
+        showToast(`Failed to restore defaults: ${err.message}`, 'error');
+      } finally {
+        if (resetBtn) {
+          resetBtn.disabled = false;
+          resetBtn.textContent = '↩️ Restore Defaults';
+        }
+      }
     });
     saveBtn?.addEventListener('click', async () => {
       const urls = {
