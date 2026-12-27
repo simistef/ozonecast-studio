@@ -7535,7 +7535,7 @@
         </div>
         <div class="dir-metric-tile">
           <div class="dir-metric-label">⏱️ Listen Time (7d)</div>
-          <div class="dir-metric-val dir-metric-val-sm">${formatDuration(ic.totalSeconds7d || 0)}</div>
+          <div class="dir-metric-val dir-metric-val-sm">${formatDurationHuman(ic.totalSeconds7d || 0)}</div>
         </div>
       `;
     }
@@ -7620,7 +7620,7 @@
 
     // Icecast attribution strip
     const icecastText = (ic.sessions7d || 0) > 0
-      ? `<strong>${ic.sessions7d}</strong> sessions (${ic.uniqueListeners7d} unique • ${formatDuration(ic.totalSeconds7d || 0)}) in past 7d${ic.live > 0 ? ` • <span class="dir-ic-live">${ic.live} live now</span>` : ''}`
+      ? `<strong>${ic.sessions7d}</strong> sessions (${ic.uniqueListeners7d} unique • ${formatDurationHuman(ic.totalSeconds7d || 0)}) in past 7d${ic.live > 0 ? ` • <span class="dir-ic-live">${ic.live} live now</span>` : ''}`
       : 'No direct app User-Agent sessions in past 7d (web players appear as browser traffic)';
 
     return `
@@ -7712,7 +7712,7 @@
     }
     const icSub = document.getElementById('dirKpiIcecastSub');
     if (icSub) {
-      icSub.textContent = `${formatDuration(sum.totalIcecastSeconds7d || 0)} listening time (7d) • ${sum.totalIcecastLive || 0} live now`;
+      icSub.textContent = `${formatDurationHuman(sum.totalIcecastSeconds7d || 0)} listening time (7d) • ${sum.totalIcecastLive || 0} live now`;
     }
 
     const healthEl = document.getElementById('dirKpiHealth');

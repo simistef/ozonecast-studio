@@ -23,6 +23,11 @@ function sanitizeDirectoryUrls(input = {}) {
       }
     }
   }
+  // Guard against accidental all-blank save: restore defaults if every slot is empty
+  const anyConfigured = Object.values(out).some(v => typeof v === 'string' && v.trim().length > 0);
+  if (!anyConfigured) {
+    return { ...DEFAULT_DIRECTORY_URLS };
+  }
   return out;
 }
 
