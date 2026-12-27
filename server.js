@@ -2138,7 +2138,7 @@ async function buildDirectoryPayload(forceRefresh = false, sourceMode = 'live') 
 app.get('/api/directories', async (req, res) => {
   try {
     const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
-    const data = await buildDirectoryPayload(forceRefresh, currentState.sourceMode || 'live');
+    const data = await buildDirectoryPayload(forceRefresh, latestState.activeSourceMode || 'live');
     res.json(data);
   } catch (err) {
     console.error('Error in /api/directories:', err);
@@ -2152,7 +2152,7 @@ app.post('/api/directories/config', async (req, res) => {
     const sanitized = sanitizeDirectoryUrls(incoming);
     updateConfig({ directoryUrls: sanitized });
     directoryCache = { fetchedAt: 0, payload: null };
-    const data = await buildDirectoryPayload(true, currentState.sourceMode || 'live');
+    const data = await buildDirectoryPayload(true, latestState.activeSourceMode || 'live');
     res.json(data);
   } catch (err) {
     console.error('Error in POST /api/directories/config:', err);
