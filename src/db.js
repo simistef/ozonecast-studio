@@ -209,6 +209,24 @@ try {
   }
 } catch (_) {}
 
+db.exec(`
+  CREATE TABLE IF NOT EXISTS directory_snapshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    directory_id TEXT NOT NULL,
+    fetched_at INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'unknown',
+    listeners_live INTEGER,
+    listeners_7d INTEGER,
+    likes INTEGER,
+    rating REAL,
+    reviews_count INTEGER,
+    clicks_30d INTEGER,
+    reliability INTEGER,
+    payload_json TEXT NOT NULL DEFAULT '{}'
+  );
+  CREATE INDEX IF NOT EXISTS idx_dir_snap_id_time ON directory_snapshots(directory_id, fetched_at DESC);
+`);
+
 const ADMIN_IP_SUBQUERY = `
   SELECT ip FROM ip_aliases
   WHERE LOWER(TRIM(friendly_name)) = 'me'
@@ -254,6 +272,13 @@ const DEFAULT_CONFIG = {
   autoBotMinSessions: parseInt(process.env.AUTO_BOT_MIN_SESSIONS || '8', 10) || 8,
   autoBotMaxAvgSec: parseInt(process.env.AUTO_BOT_MAX_AVG_SEC || '15', 10) || 15,
   autoBotMaxSessionSec: parseInt(process.env.AUTO_BOT_MAX_SESSION_SEC || '45', 10) || 45,
+  directoryUrls: {
+    onlineradiobox: 'https://onlineradiobox.com/ro/ozone/?lang=en',
+    tunein: 'https://tunein.com/radio/OZONEfm-s354557/',
+    radioexpert: 'https://www.radioexpert.net/ozonefm-online-radio-c%C3%A2mpina/',
+    radiobrowser: 'https://de1.api.radio-browser.info/json/stations/byname/ozone',
+    streema: 'https://streema.com/radios/OZONEfm',
+  },
 };
 
 function getConfig() {
@@ -7307,6 +7332,243 @@ function getPlayerGranularIntelligence(rangeMinutes = 10080, sourceMode = 'live'
   }
 }
 
+/**
+ * Persists a radio directory status snapshot to SQLite (skips redundant identical snapshots within 25 minutes).
+ */
+function saveDirectorySnapshot(dir) {
+  if (!dir || !dir.id || dir.status === 'disabled') return false;
+  try {
+    const now = Number(dir.fetchedAt) || Date.now();
+    const m = dir.metrics || {};
+    const prev = db.prepare(`
+      SELECT id, fetched_at, status, listeners_live, listeners_7d, likes, rating, reviews_count, clicks_30d, reliability
+      FROM directory_snapshots
+      WHERE directory_id = ?
+      ORDER BY fetched_at DESC
+      LIMIT 1
+    `).get(dir.id);
+
+    const unchanged = prev &&
+      (now - prev.fetched_at) < 25 * 60 * 1000 &&
+      prev.status === (dir.status || 'unknown') &&
+      prev.listeners_live === (m.listenersLive ?? null) &&
+      prev.listeners_7d === (m.listeners7d ?? null) &&
+      prev.likes === (m.likes ?? null) &&
+      prev.rating === (m.rating ?? null) &&
+      prev.reviews_count === (m.reviewsCount ?? null) &&
+      prev.clicks_30d === (m.clicks30d ?? null) &&
+      prev.reliability === (m.reliability ?? null);
+
+    const payloadJson = JSON.stringify(dir);
+    if (unchanged) {
+      db.prepare('UPDATE directory_snapshots SET fetched_at = ?, payload_json = ? WHERE id = ?')
+        .run(now, payloadJson, prev.id);
+      return true;
+    }
+
+    db.prepare(`
+      INSERT INTO directory_snapshots (
+        directory_id, fetched_at, status,
+        listeners_live, listeners_7d, likes, rating, reviews_count, clicks_30d, reliability,
+        payload_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      dir.id,
+      now,
+      dir.status || 'unknown',
+      m.listenersLive ?? null,
+      m.listeners7d ?? null,
+      m.likes ?? null,
+      m.rating ?? null,
+      m.reviewsCount ?? null,
+      m.clicks30d ?? null,
+      m.reliability ?? null,
+      payloadJson
+    );
+
+    // Prune snapshots older than 90 days
+    const cutoff = now - 90 * 24 * 60 * 60 * 1000;
+    db.prepare('DELETE FROM directory_snapshots WHERE fetched_at < ?').run(cutoff);
+    return true;
+  } catch (err) {
+    console.error('Error saving directory snapshot:', err);
+    return false;
+  }
+}
+
+/**
+ * Returns latest persisted snapshot + prior baseline (~24h or earliest available) per directory for delta badges.
+ */
+function getDirectorySnapshotsSummary() {
+  const result = {};
+  try {
+    const dirIds = db.prepare('SELECT DISTINCT directory_id FROM directory_snapshots').all().map(r => r.directory_id);
+    const now = Date.now();
+    const target24h = now - 24 * 60 * 60 * 1000;
+
+    const latestStmt = db.prepare(`
+      SELECT * FROM directory_snapshots
+      WHERE directory_id = ?
+      ORDER BY fetched_at DESC
+      LIMIT 1
+    `);
+    const baseline24hStmt = db.prepare(`
+      SELECT * FROM directory_snapshots
+      WHERE directory_id = ? AND fetched_at <= ?
+      ORDER BY fetched_at DESC
+      LIMIT 1
+    `);
+    const earliestStmt = db.prepare(`
+      SELECT * FROM directory_snapshots
+      WHERE directory_id = ?
+      ORDER BY fetched_at ASC
+      LIMIT 1
+    `);
+    const historyStmt = db.prepare(`
+      SELECT fetched_at, status, listeners_live, listeners_7d, likes, rating, reviews_count, clicks_30d, reliability
+      FROM directory_snapshots
+      WHERE directory_id = ?
+      ORDER BY fetched_at DESC
+      LIMIT 24
+    `);
+
+    for (const id of dirIds) {
+      const latest = latestStmt.get(id);
+      if (!latest) continue;
+      let baseline = baseline24hStmt.get(id, target24h);
+      if (!baseline) {
+        const earliest = earliestStmt.get(id);
+        if (earliest && earliest.id !== latest.id) baseline = earliest;
+      }
+      let parsedPayload = null;
+      try {
+        parsedPayload = JSON.parse(latest.payload_json || '{}');
+      } catch (_) {}
+
+      const diffNum = (cur, prev) => (cur !== null && cur !== undefined && prev !== null && prev !== undefined ? cur - prev : null);
+      const deltas = baseline ? {
+        baselineAt: baseline.fetched_at,
+        likes: diffNum(latest.likes, baseline.likes),
+        listeners7d: diffNum(latest.listeners_7d, baseline.listeners_7d),
+        listenersLive: diffNum(latest.listeners_live, baseline.listeners_live),
+        reviewsCount: diffNum(latest.reviews_count, baseline.reviews_count),
+        clicks30d: diffNum(latest.clicks_30d, baseline.clicks_30d),
+      } : null;
+
+      result[id] = {
+        latest: parsedPayload,
+        fetchedAt: latest.fetched_at,
+        deltas,
+        history: historyStmt.all(id).reverse(),
+      };
+    }
+  } catch (err) {
+    console.error('Error reading directory snapshots:', err);
+  }
+  return result;
+}
+
+/**
+ * Computes real human listener attribution from Icecast logs for each radio directory (bots excluded).
+ */
+function getDirectoryIcecastAttribution(sourceMode = 'live') {
+  const mode = sourceMode === 'imported' ? 'live' : (sourceMode || 'live');
+  const now = Date.now();
+  const since24h = now - 24 * 60 * 60 * 1000;
+  const since7d = now - 7 * 24 * 60 * 60 * 1000;
+
+  const emptyBucket = () => ({
+    live: 0,
+    sessions24h: 0,
+    uniqueListeners24h: 0,
+    sessions7d: 0,
+    uniqueListeners7d: 0,
+    totalSeconds7d: 0,
+  });
+
+  const buckets = {
+    onlineradiobox: emptyBucket(),
+    tunein: emptyBucket(),
+    radioexpert: emptyBucket(),
+    radiobrowser: emptyBucket(),
+    streema: emptyBucket(),
+    otherDirectories: emptyBucket(),
+  };
+
+  try {
+    const customBotRules = getBotUserAgents();
+    const rows = db.prepare(`
+      SELECT
+        ${LISTENER_IDENTITY_SQL} as identity_key,
+        ls.user_agent,
+        ls.player,
+        ls.category,
+        ls.duration_seconds,
+        ls.is_active,
+        ls.last_seen
+      FROM listener_sessions ls
+      LEFT JOIN ip_aliases ia ON ls.ip = ia.ip
+      WHERE ls.source_mode = ?
+        AND ls.last_seen >= ?
+        AND ls.category != 'Bot / Ripper'
+        AND ls.ip NOT IN (SELECT ip FROM bot_ips)
+        AND ls.ip NOT IN (${ADMIN_IP_SUBQUERY})
+    `).all(mode, since7d);
+
+    const unique24 = {};
+    const unique7 = {};
+    for (const k of Object.keys(buckets)) {
+      unique24[k] = new Set();
+      unique7[k] = new Set();
+    }
+
+    for (const r of rows) {
+      const p = parseUserAgent(r.user_agent);
+      if (p.isRipper || p.category === 'Bot / Ripper') continue;
+      if (matchesCustomBotUa(r.user_agent, p.player || r.player, customBotRules)) continue;
+
+      const ua = String(r.user_agent || '').toLowerCase();
+      const pl = String(p.player || r.player || '').toLowerCase();
+
+      let targetKey = null;
+      if (ua.includes('tunein') || pl.includes('tunein')) {
+        targetKey = 'tunein';
+      } else if (ua.includes('simpleradio') || ua.includes('streema') || pl.includes('simple radio')) {
+        targetKey = 'streema';
+      } else if (ua.includes('onlineradiobox') || pl.includes('onlineradiobox')) {
+        targetKey = 'onlineradiobox';
+      } else if (ua.includes('radioexpert') || pl.includes('radioexpert')) {
+        targetKey = 'radioexpert';
+      } else if (ua.includes('radio-browser') || pl.includes('radio-browser')) {
+        targetKey = 'radiobrowser';
+      } else if (p.channel === 'Radio Directory / App') {
+        targetKey = 'otherDirectories';
+      }
+
+      if (!targetKey) continue;
+      const b = buckets[targetKey];
+      const dur = Math.max(0, Number(r.duration_seconds) || 0);
+      if (r.is_active) b.live += 1;
+      b.sessions7d += 1;
+      b.totalSeconds7d += dur;
+      unique7[targetKey].add(r.identity_key);
+      if (r.last_seen >= since24h) {
+        b.sessions24h += 1;
+        unique24[targetKey].add(r.identity_key);
+      }
+    }
+
+    for (const k of Object.keys(buckets)) {
+      buckets[k].uniqueListeners24h = unique24[k].size;
+      buckets[k].uniqueListeners7d = unique7[k].size;
+    }
+  } catch (err) {
+    console.error('Error computing directory Icecast attribution:', err);
+  }
+
+  return buckets;
+}
+
 module.exports = {
   db,
   getConfig,
@@ -7358,4 +7620,7 @@ module.exports = {
   getIgnoredDetractorTracks,
   ignoreDetractorTrack,
   unignoreDetractorTrack,
+  saveDirectorySnapshot,
+  getDirectorySnapshotsSummary,
+  getDirectoryIcecastAttribution,
 };

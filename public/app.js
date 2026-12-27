@@ -7203,6 +7203,10 @@
       title: 'Players',
       subtitle: 'Granular listening contexts, apps, hardware models, OS builds & raw User-Agent telemetry',
     },
+    directories: {
+      title: 'Radio Directories',
+      subtitle: 'OZONE.fm live status, listeners, likes, favorites & stream health across OnlineRadioBox, TuneIn, RadioExpert & more',
+    },
     bots: {
       title: 'Bots & Probes',
       subtitle: 'Detected automated crawlers, stream rippers, and monitoring probes',
@@ -7222,8 +7226,8 @@
       btn.classList.toggle('active', btn.getAttribute('data-nav') === key);
     });
 
-    // If active view is a secondary view (Top & Flop, Players, Bots), highlight "More" tab
-    const moreViews = ['detractors', 'players', 'bots'];
+    // If active view is a secondary view (Top & Flop, Players, Directories, Bots), highlight "More" tab
+    const moreViews = ['detractors', 'players', 'directories', 'bots'];
     document.getElementById('mobileMoreTabBtn')?.classList.toggle('active', moreViews.includes(key));
 
     // Nav workspace views
@@ -7247,6 +7251,10 @@
     // On mobile screens, smoothly scroll to top when changing views
     if (window.innerWidth <= 768) {
       window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    if (key === 'directories') {
+      loadDirectoriesStatus(false);
     }
 
     // Re-render size-dependent canvases/charts after view becomes visible
@@ -7395,9 +7403,439 @@
     }, Math.max(3, intervalSec) * 1000);
   }
 
+  // =========================================================================
+  // Radio Directories View (OnlineRadioBox, TuneIn, RadioExpert, Radio-Browser, Streema)
+  // =========================================================================
+  let directoriesState = null;
+  let directoriesLoading = false;
+
+  function formatDirDeltaPill(delta, unit = '') {
+    if (delta === null || delta === undefined || delta === 0) return '';
+    const sign = delta > 0 ? '+' : '';
+    const cls = delta > 0 ? 'up' : 'down';
+    return `<span class="dir-delta-pill ${cls}" title="Change since previous snapshot">${sign}${delta}${unit}</span>`;
+  }
+
+  function formatDirSyncAge(ts) {
+    if (!ts) return 'Not synced yet';
+    const diffSec = Math.max(0, Math.round((Date.now() - ts) / 1000));
+    if (diffSec < 60) return 'Synced just now';
+    const diffMin = Math.round(diffSec / 60);
+    if (diffMin < 60) return `Synced ${diffMin}m ago`;
+    const diffHr = Math.round(diffMin / 60);
+    return `Synced ${diffHr}h ago`;
+  }
+
+  function renderDirectoryCard(dir) {
+    const m = dir.metrics || {};
+    const d = dir.deltas || {};
+    const det = dir.details || {};
+    const ic = dir.icecast || {};
+
+    const statusClassMap = {
+      online: 'online',
+      reachable: 'online',
+      linked: 'linked',
+      warning: 'warning',
+      error: 'error',
+      disabled: 'disabled',
+    };
+    const statusCls = statusClassMap[dir.status] || 'linked';
+
+    // Build tailored metric tiles per directory
+    let tilesHtml = '';
+    if (dir.id === 'onlineradiobox') {
+      tilesHtml = `
+        <div class="dir-metric-tile">
+          <div class="dir-metric-label">❤️ Likes</div>
+          <div class="dir-metric-val">${m.likes !== null && m.likes !== undefined ? m.likes : '—'} ${formatDirDeltaPill(d.likes)}</div>
+        </div>
+        <div class="dir-metric-tile">
+          <div class="dir-metric-label">🎧 Live on ORB</div>
+          <div class="dir-metric-val">${m.listenersLive !== null && m.listenersLive !== undefined ? m.listenersLive : '—'} ${formatDirDeltaPill(d.listenersLive)}</div>
+        </div>
+        <div class="dir-metric-tile">
+          <div class="dir-metric-label">⭐ Rating</div>
+          <div class="dir-metric-val">${m.rating !== null && m.rating !== undefined ? `${Number(m.rating).toFixed(1)} / 5` : '—'}</div>
+        </div>
+        <div class="dir-metric-tile">
+          <div class="dir-metric-label">💬 Reviews</div>
+          <div class="dir-metric-val">${m.reviewsCount !== null && m.reviewsCount !== undefined ? m.reviewsCount : '—'} ${formatDirDeltaPill(d.reviewsCount)}</div>
+        </div>
+      `;
+    } else if (dir.id === 'tunein') {
+      tilesHtml = `
+        <div class="dir-metric-tile">
+          <div class="dir-metric-label">❤️ Favorites</div>
+          <div class="dir-metric-val">${m.likes !== null && m.likes !== undefined ? m.likes : '—'} ${formatDirDeltaPill(d.likes)}</div>
+        </div>
+        <div class="dir-metric-tile">
+          <div class="dir-metric-label">📶 Reliability</div>
+          <div class="dir-metric-val">${m.reliability !== null && m.reliability !== undefined ? `${m.reliability}%` : '—'}</div>
+        </div>
+        <div class="dir-metric-tile">
+          <div class="dir-metric-label">🎵 Genre</div>
+          <div class="dir-metric-val dir-metric-val-sm">${escapeHtml(det.genre || '—')}</div>
+        </div>
+        <div class="dir-metric-tile">
+          <div class="dir-metric-label">🆔 Station ID</div>
+          <div class="dir-metric-val dir-metric-val-mono">${escapeHtml(det.guideId || '—')}</div>
+        </div>
+      `;
+    } else if (dir.id === 'radioexpert') {
+      tilesHtml = `
+        <div class="dir-metric-tile">
+          <div class="dir-metric-label">👥 Unique Listeners (7d)</div>
+          <div class="dir-metric-val">${m.listeners7d !== null && m.listeners7d !== undefined ? m.listeners7d : '—'} ${formatDirDeltaPill(d.listeners7d)}</div>
+        </div>
+        <div class="dir-metric-tile">
+          <div class="dir-metric-label">🕒 Directory Updated</div>
+          <div class="dir-metric-val dir-metric-val-sm">${escapeHtml(det.lastUpdatedLabel || '—')}</div>
+        </div>
+        <div class="dir-metric-tile">
+          <div class="dir-metric-label">🎶 Track History</div>
+          <div class="dir-metric-val">${Array.isArray(det.recentTracks) && det.recentTracks.length ? `${det.recentTracks.length} songs` : '—'}</div>
+        </div>
+      `;
+    } else if (dir.id === 'radiobrowser') {
+      const entriesLabel = det.totalEntries ? `${det.onlineEntries || 0} / ${det.totalEntries} OK` : '—';
+      const trendVal = typeof det.clickTrend === 'number' ? (det.clickTrend > 0 ? `+${det.clickTrend}` : `${det.clickTrend}`) : '—';
+      tilesHtml = `
+        <div class="dir-metric-tile">
+          <div class="dir-metric-label">👍 Votes</div>
+          <div class="dir-metric-val">${m.likes !== null && m.likes !== undefined ? m.likes : '—'} ${formatDirDeltaPill(d.likes)}</div>
+        </div>
+        <div class="dir-metric-tile">
+          <div class="dir-metric-label">🖱️ Clicks (30d)</div>
+          <div class="dir-metric-val">${m.clicks30d !== null && m.clicks30d !== undefined ? m.clicks30d : '—'} ${formatDirDeltaPill(d.clicks30d)}</div>
+        </div>
+        <div class="dir-metric-tile">
+          <div class="dir-metric-label">📈 Click Trend</div>
+          <div class="dir-metric-val">${escapeHtml(trendVal)}</div>
+        </div>
+        <div class="dir-metric-tile">
+          <div class="dir-metric-label">🩺 Health Check</div>
+          <div class="dir-metric-val dir-metric-val-sm">${escapeHtml(entriesLabel)}</div>
+        </div>
+      `;
+    } else {
+      // Streema / Simple Radio
+      tilesHtml = `
+        <div class="dir-metric-tile">
+          <div class="dir-metric-label">🟢 Live (Icecast)</div>
+          <div class="dir-metric-val">${ic.live || 0}</div>
+        </div>
+        <div class="dir-metric-tile">
+          <div class="dir-metric-label">📅 Sessions (24h)</div>
+          <div class="dir-metric-val">${ic.sessions24h || 0}</div>
+        </div>
+        <div class="dir-metric-tile">
+          <div class="dir-metric-label">👥 Unique (7d)</div>
+          <div class="dir-metric-val">${ic.uniqueListeners7d || 0}</div>
+        </div>
+        <div class="dir-metric-tile">
+          <div class="dir-metric-label">⏱️ Listen Time (7d)</div>
+          <div class="dir-metric-val dir-metric-val-sm">${formatDuration(ic.totalSeconds7d || 0)}</div>
+        </div>
+      `;
+    }
+
+    // Extra detail blocks
+    let extraHtml = '';
+    if (dir.isStaleFallback && dir.error) {
+      extraHtml += `<div class="dir-alert warning">⚠️ Live refresh failed (${escapeHtml(dir.error)}) — showing last saved metrics.</div>`;
+    } else if (dir.status === 'error' && dir.error) {
+      extraHtml += `<div class="dir-alert error">✕ Could not reach directory: ${escapeHtml(dir.error)}</div>`;
+    }
+    if (det.statusNote) {
+      extraHtml += `<div class="dir-alert warning">⚠️ Directory notice: ${escapeHtml(det.statusNote)}</div>`;
+    }
+    if (det.note) {
+      extraHtml += `<div class="dir-note">${escapeHtml(det.note)}</div>`;
+    }
+    if (det.nowPlaying) {
+      extraHtml += `
+        <div class="dir-detail-row">
+          <span class="dir-detail-key">Now Playing on Directory:</span>
+          <span class="dir-detail-val">${escapeHtml(det.nowPlaying)}</span>
+        </div>`;
+    }
+    if (det.streamUrl) {
+      extraHtml += `
+        <div class="dir-detail-row">
+          <span class="dir-detail-key">Stream on File:</span>
+          <code class="dir-detail-code">${escapeHtml(det.streamUrl)}${det.streamType ? ` (${escapeHtml(det.streamType)})` : ''}</code>
+        </div>`;
+    }
+    if (det.slogan) {
+      extraHtml += `
+        <div class="dir-detail-row">
+          <span class="dir-detail-key">Slogan:</span>
+          <span class="dir-detail-val">${escapeHtml(det.slogan)}</span>
+        </div>`;
+    }
+
+    // Expandable sub-lists (Reviews, Recent Tracks, Radio-Browser Entries)
+    if (Array.isArray(det.reviews) && det.reviews.length > 0) {
+      extraHtml += `
+        <details class="dir-details-box">
+          <summary>💬 Listener Reviews (${det.reviews.length})</summary>
+          <div class="dir-reviews-list">
+            ${det.reviews.map(r => `
+              <div class="dir-review-item">
+                <div class="dir-review-meta"><strong>${escapeHtml(r.author)}</strong>${r.date ? ` • <span>${escapeHtml(r.date)}</span>` : ''}</div>
+                <div class="dir-review-body">“${escapeHtml(r.body)}”</div>
+              </div>
+            `).join('')}
+          </div>
+        </details>`;
+    }
+
+    if (Array.isArray(det.recentTracks) && det.recentTracks.length > 0) {
+      extraHtml += `
+        <details class="dir-details-box">
+          <summary>🎵 Recent Tracks Logged by ${escapeHtml(dir.name)} (${det.recentTracks.length})</summary>
+          <ul class="dir-tracks-list">
+            ${det.recentTracks.map(t => `<li>${escapeHtml(t)}</li>`).join('')}
+          </ul>
+        </details>`;
+    }
+
+    if (Array.isArray(det.entries) && det.entries.length > 0) {
+      extraHtml += `
+        <details class="dir-details-box">
+          <summary>🔗 Listed Stream Entries (${det.entries.length})</summary>
+          <div class="dir-entries-list">
+            ${det.entries.map(e => `
+              <div class="dir-entry-item">
+                <span class="dir-entry-status ${e.ok ? 'ok' : 'bad'}">${e.ok ? '● OK' : '✕ Fail'}</span>
+                <strong>${escapeHtml(e.name)}</strong>
+                <code>${escapeHtml(e.streamUrl)}</code>
+                <span class="dir-entry-meta">${e.votes} votes • ${e.clicks} clicks</span>
+              </div>
+            `).join('')}
+          </div>
+        </details>`;
+    }
+
+    // Icecast attribution strip
+    const icecastText = (ic.sessions7d || 0) > 0
+      ? `<strong>${ic.sessions7d}</strong> sessions (${ic.uniqueListeners7d} unique • ${formatDuration(ic.totalSeconds7d || 0)}) in past 7d${ic.live > 0 ? ` • <span class="dir-ic-live">${ic.live} live now</span>` : ''}`
+      : 'No direct app User-Agent sessions in past 7d (web players appear as browser traffic)';
+
+    return `
+      <article class="dir-card ${statusCls}">
+        <div class="dir-card-head">
+          <div class="dir-card-title-wrap">
+            <span class="dir-card-icon">${dir.icon || '📻'}</span>
+            <div>
+              <h3 class="dir-card-name">${escapeHtml(dir.name)}</h3>
+              <div class="dir-card-host">${escapeHtml((dir.url || '').replace(/^https?:\/\//i, '').split('/')[0] || 'Not configured')}</div>
+            </div>
+          </div>
+          <div class="dir-card-head-right">
+            <span class="dir-status-pill ${statusCls}">${escapeHtml(dir.statusLabel || dir.status)}</span>
+            ${dir.url ? `<a href="${escapeHtml(dir.url)}" target="_blank" rel="noopener noreferrer" class="dir-open-link" title="Open ${escapeHtml(dir.name)} listing">Open ↗</a>` : ''}
+          </div>
+        </div>
+
+        <div class="dir-metrics-row">
+          ${tilesHtml}
+        </div>
+
+        ${extraHtml ? `<div class="dir-extras">${extraHtml}</div>` : ''}
+
+        <div class="dir-icecast-strip">
+          <span class="dir-ic-label">📡 Your Icecast Logs:</span>
+          <span class="dir-ic-val">${icecastText}</span>
+        </div>
+      </article>
+    `;
+  }
+
+  function renderDirectoriesView(data) {
+    if (!data) return;
+    directoriesState = data;
+    const sum = data.summary || {};
+
+    const navBadge = document.getElementById('navDirsBadge');
+    if (navBadge) {
+      if ((sum.totalDirectories || 0) > 0) {
+        navBadge.textContent = `${sum.onlineCount || 0}/${sum.totalDirectories}`;
+        navBadge.classList.remove('hidden');
+      } else {
+        navBadge.classList.add('hidden');
+      }
+    }
+
+    const onlineBadge = document.getElementById('dirOnlineBadge');
+    if (onlineBadge) {
+      onlineBadge.textContent = `${sum.onlineCount || 0} / ${sum.totalDirectories || 0} Active`;
+    }
+    const syncBadge = document.getElementById('dirLastSyncBadge');
+    if (syncBadge) {
+      syncBadge.textContent = formatDirSyncAge(data.fetchedAt);
+    }
+
+    // Populate URL inputs
+    const urls = data.urls || {};
+    const setVal = (id, v) => {
+      const el = document.getElementById(id);
+      if (el && document.activeElement !== el) el.value = v || '';
+    };
+    setVal('dirUrlOrb', urls.onlineradiobox);
+    setVal('dirUrlTunein', urls.tunein);
+    setVal('dirUrlRadioexpert', urls.radioexpert);
+    setVal('dirUrlRadiobrowser', urls.radiobrowser);
+    setVal('dirUrlStreema', urls.streema);
+
+    // KPI Cards
+    const likesEl = document.getElementById('dirKpiLikes');
+    if (likesEl) {
+      likesEl.innerHTML = `${sum.totalLikes ?? 0} ${formatDirDeltaPill(sum.totalLikesDelta)}`;
+    }
+    const audEl = document.getElementById('dirKpiAudience');
+    if (audEl) {
+      const parts = [];
+      if (sum.radioExpert7d !== null && sum.radioExpert7d !== undefined) parts.push(`${sum.radioExpert7d} (7d)`);
+      if ((sum.totalLiveReported || 0) > 0) parts.push(`${sum.totalLiveReported} live`);
+      audEl.textContent = parts.length ? parts.join(' • ') : `${sum.totalLiveReported || 0} live`;
+    }
+    const audSub = document.getElementById('dirKpiAudienceSub');
+    if (audSub) {
+      audSub.textContent = `RadioExpert 7d unique${sum.rbClicks30d !== null && sum.rbClicks30d !== undefined ? ` • Radio-Browser ${sum.rbClicks30d} clicks (30d)` : ''}`;
+    }
+
+    const icEl = document.getElementById('dirKpiIcecast');
+    if (icEl) {
+      icEl.textContent = `${sum.totalIcecastSessions7d || 0} sessions`;
+    }
+    const icSub = document.getElementById('dirKpiIcecastSub');
+    if (icSub) {
+      icSub.textContent = `${formatDuration(sum.totalIcecastSeconds7d || 0)} listening time (7d) • ${sum.totalIcecastLive || 0} live now`;
+    }
+
+    const healthEl = document.getElementById('dirKpiHealth');
+    if (healthEl) {
+      healthEl.textContent = `${sum.onlineCount || 0} / ${sum.totalDirectories || 0}`;
+    }
+    const healthSub = document.getElementById('dirKpiHealthSub');
+    if (healthSub) {
+      const warns = (data.directories || []).filter(d => d.status === 'warning' || d.status === 'error').length;
+      healthSub.textContent = warns > 0
+        ? `${warns} listing(s) need attention`
+        : 'All configured listings verified & reachable';
+    }
+
+    const grid = document.getElementById('directoriesGrid');
+    if (grid) {
+      const dirs = (data.directories || []).filter(d => d.status !== 'disabled');
+      if (dirs.length === 0) {
+        grid.innerHTML = '<div class="empty-state">No radio directories configured. Click <strong>⚙️ Directory URLs</strong> to add your listings.</div>';
+      } else {
+        grid.innerHTML = dirs.map(renderDirectoryCard).join('');
+      }
+    }
+  }
+
+  async function loadDirectoriesStatus(forceRefresh = false) {
+    if (directoriesLoading) return;
+    if (!forceRefresh && directoriesState && (Date.now() - (directoriesState.fetchedAt || 0)) < 5 * 60 * 1000) {
+      renderDirectoriesView(directoriesState);
+      return;
+    }
+
+    directoriesLoading = true;
+    const refreshBtn = document.getElementById('refreshDirectoriesBtn');
+    const origText = refreshBtn ? refreshBtn.textContent : '';
+    if (refreshBtn) {
+      refreshBtn.disabled = true;
+      refreshBtn.textContent = '⏳ Syncing...';
+    }
+
+    try {
+      const resp = await fetch(`/api/directories${forceRefresh ? '?refresh=1' : ''}`);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = await resp.json();
+      renderDirectoriesView(data);
+      if (forceRefresh) {
+        showToast('Radio directories synced', 'success');
+      }
+    } catch (err) {
+      const grid = document.getElementById('directoriesGrid');
+      if (grid && !directoriesState) {
+        grid.innerHTML = `<div class="empty-state">Failed to load radio directories: ${escapeHtml(err.message)}</div>`;
+      }
+      if (forceRefresh) {
+        showToast(`Directory sync failed: ${err.message}`, 'error');
+      }
+    } finally {
+      directoriesLoading = false;
+      if (refreshBtn) {
+        refreshBtn.disabled = false;
+        refreshBtn.textContent = origText || '🔄 Refresh Now';
+      }
+    }
+  }
+
+  function setupDirectoryControls() {
+    const refreshBtn = document.getElementById('refreshDirectoriesBtn');
+    const toggleCfgBtn = document.getElementById('toggleDirConfigBtn');
+    const cfgPanel = document.getElementById('dirConfigPanel');
+    const cancelBtn = document.getElementById('cancelDirConfigBtn');
+    const saveBtn = document.getElementById('saveDirConfigBtn');
+    const statusEl = document.getElementById('dirConfigStatus');
+
+    refreshBtn?.addEventListener('click', () => loadDirectoriesStatus(true));
+    toggleCfgBtn?.addEventListener('click', () => {
+      cfgPanel?.classList.toggle('hidden');
+      if (statusEl) statusEl.textContent = '';
+    });
+    cancelBtn?.addEventListener('click', () => {
+      cfgPanel?.classList.add('hidden');
+    });
+    saveBtn?.addEventListener('click', async () => {
+      const urls = {
+        onlineradiobox: document.getElementById('dirUrlOrb')?.value.trim() || '',
+        tunein: document.getElementById('dirUrlTunein')?.value.trim() || '',
+        radioexpert: document.getElementById('dirUrlRadioexpert')?.value.trim() || '',
+        radiobrowser: document.getElementById('dirUrlRadiobrowser')?.value.trim() || '',
+        streema: document.getElementById('dirUrlStreema')?.value.trim() || '',
+      };
+      if (saveBtn) {
+        saveBtn.disabled = true;
+        saveBtn.textContent = 'Saving...';
+      }
+      if (statusEl) statusEl.textContent = 'Saving and syncing directories...';
+      try {
+        const resp = await fetch('/api/directories/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ urls }),
+        });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const data = await resp.json();
+        renderDirectoriesView(data);
+        cfgPanel?.classList.add('hidden');
+        showToast('Directory URLs saved & synced', 'success');
+      } catch (err) {
+        if (statusEl) statusEl.textContent = `Save failed: ${err.message}`;
+        showToast(`Failed to save directory URLs: ${err.message}`, 'error');
+      } finally {
+        if (saveBtn) {
+          saveBtn.disabled = false;
+          saveBtn.textContent = 'Save & Sync';
+        }
+      }
+    });
+  }
+
   // Initialize
   setupNavigation();
   setupInteractions();
+  setupDirectoryControls();
   fetchDashboard();
   restartFrontendTimer(10);
+  // Preload directories quietly in background so sidebar badge & tab are instant
+  setTimeout(() => loadDirectoriesStatus(false), 1500);
 })();

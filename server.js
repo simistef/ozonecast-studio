@@ -48,11 +48,15 @@ const {
   getIgnoredDetractorTracks,
   ignoreDetractorTrack,
   unignoreDetractorTrack,
+  saveDirectorySnapshot,
+  getDirectorySnapshotsSummary,
+  getDirectoryIcecastAttribution,
 } = require('./src/db');
 const { parseUserAgent, parseIcecastClientsPayload, deduplicateListenersByDevice } = require('./src/parser');
 const { lookupIp, resolveIpHighAccuracy } = require('./src/geoip');
 const { stepSimulation, kickSimulatedClient } = require('./src/simulator');
 const { fetchLiveIcecastTelemetry, kickLiveIcecastClient } = require('./src/icecastClient');
+const { fetchAllDirectories, sanitizeDirectoryUrls } = require('./src/directories');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -1632,6 +1636,12 @@ app.get('/api/v1', (req, res) => {
         description: 'Detected bots, probes & rippers grouped by category plus custom bot User-Agent exclusion rules.',
         params: { range: '24h | 7d (default 24h)' },
       },
+      {
+        path: '/api/v1/directories',
+        url: `${baseUrl}/directories`,
+        description: 'Radio directory listings status (OnlineRadioBox, TuneIn, RadioExpert, Radio-Browser, Streema) with live/7d listeners, likes/favorites, deltas & Icecast attribution.',
+        params: { refresh: '1 to bypass 15m cache' },
+      },
     ],
   });
 });
@@ -2023,6 +2033,149 @@ app.get('/api/v1/bots', (req, res) => {
   }
 });
 
+// =============================================================================
+// Radio Directories Status & Telemetry (OnlineRadioBox, TuneIn, RadioExpert, Radio-Browser, Streema)
+// =============================================================================
+const DIRECTORY_CACHE_TTL_MS = 15 * 60 * 1000;
+let directoryCache = { fetchedAt: 0, payload: null };
+let directoryFetchInFlight = null;
+
+async function buildDirectoryPayload(forceRefresh = false, sourceMode = 'live') {
+  const cfg = getConfig();
+  const urls = sanitizeDirectoryUrls(cfg.directoryUrls || {});
+  const now = Date.now();
+  const cacheFresh = directoryCache.payload && (now - directoryCache.fetchedAt) < DIRECTORY_CACHE_TTL_MS;
+
+  let rawResult = directoryCache.payload;
+  if (forceRefresh || !cacheFresh) {
+    if (!directoryFetchInFlight) {
+      directoryFetchInFlight = fetchAllDirectories(urls)
+        .then(res => {
+          for (const d of res.directories || []) {
+            if (d.status !== 'error' && d.status !== 'disabled') {
+              saveDirectorySnapshot(d);
+            }
+          }
+          directoryCache = { fetchedAt: Date.now(), payload: res };
+          return res;
+        })
+        .finally(() => {
+          directoryFetchInFlight = null;
+        });
+    }
+    rawResult = await directoryFetchInFlight;
+  }
+
+  const snapshots = getDirectorySnapshotsSummary();
+  const attribution = getDirectoryIcecastAttribution(sourceMode);
+
+  const directories = (rawResult?.directories || []).map(dir => {
+    const snap = snapshots[dir.id] || null;
+    // If live fetch errored but we have a previous persisted snapshot, surface last known metrics with stale indicator
+    let effective = dir;
+    let isStaleFallback = false;
+    if (dir.status === 'error' && snap?.latest && snap.latest.metrics) {
+      isStaleFallback = true;
+      effective = {
+        ...dir,
+        metrics: snap.latest.metrics,
+        details: snap.latest.details || dir.details,
+        lastSuccessfulFetchAt: snap.fetchedAt,
+      };
+    }
+
+    const icecast = attribution[dir.id] || {
+      live: 0,
+      sessions24h: 0,
+      uniqueListeners24h: 0,
+      sessions7d: 0,
+      uniqueListeners7d: 0,
+      totalSeconds7d: 0,
+    };
+
+    return {
+      ...effective,
+      isStaleFallback,
+      deltas: snap?.deltas || null,
+      historyCount: Array.isArray(snap?.history) ? snap.history.length : 0,
+      icecast,
+    };
+  });
+
+  const activeDirs = directories.filter(d => d.status !== 'disabled');
+  const onlineCount = activeDirs.filter(d => ['online', 'reachable', 'linked'].includes(d.status)).length;
+  const totalLikes = directories.reduce((acc, d) => acc + (Number(d.metrics?.likes) || 0), 0);
+  const totalLikesDelta = directories.reduce((acc, d) => acc + (Number(d.deltas?.likes) || 0), 0);
+  const totalLiveReported = directories.reduce((acc, d) => acc + (Number(d.metrics?.listenersLive) || 0), 0);
+  const radioExpert7d = directories.find(d => d.id === 'radioexpert')?.metrics?.listeners7d ?? null;
+  const rbClicks30d = directories.find(d => d.id === 'radiobrowser')?.metrics?.clicks30d ?? null;
+  const totalIcecastSessions7d = Object.values(attribution).reduce((acc, b) => acc + (b.sessions7d || 0), 0);
+  const totalIcecastSeconds7d = Object.values(attribution).reduce((acc, b) => acc + (b.totalSeconds7d || 0), 0);
+  const totalIcecastLive = Object.values(attribution).reduce((acc, b) => acc + (b.live || 0), 0);
+
+  return {
+    ok: true,
+    fetchedAt: directoryCache.fetchedAt || now,
+    cacheTtlMinutes: Math.round(DIRECTORY_CACHE_TTL_MS / 60000),
+    urls,
+    summary: {
+      totalDirectories: activeDirs.length,
+      onlineCount,
+      totalLikes,
+      totalLikesDelta,
+      totalLiveReported,
+      radioExpert7d,
+      rbClicks30d,
+      totalIcecastLive,
+      totalIcecastSessions7d,
+      totalIcecastSeconds7d,
+    },
+    directories,
+    otherDirectoryIcecast: attribution.otherDirectories || null,
+  };
+}
+
+app.get('/api/directories', async (req, res) => {
+  try {
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const data = await buildDirectoryPayload(forceRefresh, currentState.sourceMode || 'live');
+    res.json(data);
+  } catch (err) {
+    console.error('Error in /api/directories:', err);
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/directories/config', async (req, res) => {
+  try {
+    const incoming = req.body?.urls || req.body || {};
+    const sanitized = sanitizeDirectoryUrls(incoming);
+    updateConfig({ directoryUrls: sanitized });
+    directoryCache = { fetchedAt: 0, payload: null };
+    const data = await buildDirectoryPayload(true, currentState.sourceMode || 'live');
+    res.json(data);
+  } catch (err) {
+    console.error('Error in POST /api/directories/config:', err);
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.get('/api/v1/directories', async (req, res) => {
+  try {
+    const cfg = getConfig();
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const mode = getV1SourceMode(req);
+    const data = await buildDirectoryPayload(forceRefresh, mode);
+    res.json({
+      ...getV1Envelope(cfg),
+      ...data,
+    });
+  } catch (err) {
+    console.error('Error in /api/v1/directories:', err);
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
 // Built-in 10-year self-signed TLS certificate & key fallback so HTTPS (port 3443)
 // works out-of-the-box inside slim Docker containers even without /usr/bin/openssl installed.
 const BUILTIN_TLS_CERT = `-----BEGIN CERTIFICATE-----
@@ -2137,3 +2290,11 @@ executePollCycle()
   .finally(() => {
     schedulePoller();
   });
+
+// Non-blocking background sync for Radio Directories (builds historical snapshot deltas)
+setTimeout(() => {
+  buildDirectoryPayload(true, 'live').catch(err => console.error('Initial directory sync failed:', err.message));
+}, 6000);
+setInterval(() => {
+  buildDirectoryPayload(true, 'live').catch(err => console.error('Periodic directory sync failed:', err.message));
+}, 30 * 60 * 1000);

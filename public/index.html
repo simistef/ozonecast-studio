@@ -16,7 +16,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600;700&amp;display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/index.css?v=38" />
+  <link rel="stylesheet" href="/index.css?v=39" />
 </head>
 <body>
   <!-- Top Broadcast Telemetry Bar (Sticky) -->
@@ -237,6 +237,18 @@
           <line x1="12" y1="17" x2="12" y2="21"></line>
         </svg>
         <span class="side-nav-label">Players</span>
+      </button>
+
+      <button type="button" class="side-nav-item" data-nav="directories" title="Directories — OZONE.fm Status, Listeners &amp; Likes across Radio Directories">
+        <svg class="side-nav-icon" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="2"></circle>
+          <path d="M16.24 7.76a6 6 0 0 1 0 8.49"></path>
+          <path d="M7.76 16.24a6 6 0 0 1 0-8.49"></path>
+          <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+          <path d="M4.93 19.07a10 10 0 0 1 0-14.14"></path>
+        </svg>
+        <span class="side-nav-label">Directories</span>
+        <span id="navDirsBadge" class="side-nav-badge hidden">0</span>
       </button>
 
       <button type="button" class="side-nav-item" data-nav="bots" title="Bots & Probes — Detected Scrapers, Rippers & Health Monitors">
@@ -1376,7 +1388,99 @@
         </section>
       </div>
 
-      <!-- VIEW 7: Bots & Probes -->
+      <!-- VIEW 7: Radio Directories — External Listings, Likes, Listeners & Stream Status -->
+      <div class="nav-view" data-view="directories">
+        <section class="panel" id="directoriesPanel" aria-label="Radio directories status">
+          <div class="panel-header">
+            <div class="panel-title-group">
+              <h2>
+                <span>📻 Radio Directories &amp; Station Listings</span>
+                <span id="dirOnlineBadge" class="time-bound-badge live">Checking...</span>
+                <span id="dirLastSyncBadge" class="mount-tag">Not synced yet</span>
+              </h2>
+              <div class="panel-subtitle">
+                Live OZONE.fm metrics (listeners, likes, favorites, reviews &amp; stream health) pulled from public radio directories + your own Icecast attribution
+              </div>
+            </div>
+            <div class="panel-actions" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <button type="button" id="toggleDirConfigBtn" class="btn" title="Edit tracked radio directory URLs">
+                ⚙️ Directory URLs
+              </button>
+              <button type="button" id="refreshDirectoriesBtn" class="btn btn-primary" title="Fetch fresh metrics from all radio directories now">
+                🔄 Refresh Now
+              </button>
+            </div>
+          </div>
+
+          <!-- Collapsible Directory URL Configuration Drawer -->
+          <div id="dirConfigPanel" class="dir-config-panel hidden">
+            <div class="dir-config-header">
+              <strong>Tracked Directory Listings</strong>
+              <span class="dir-config-hint">Leave a URL blank to disable that directory. Changes are saved in SQLite and refreshed immediately.</span>
+            </div>
+            <div class="dir-config-grid">
+              <label class="dir-config-field">
+                <span>📻 Online Radio Box URL</span>
+                <input type="url" id="dirUrlOrb" placeholder="https://onlineradiobox.com/ro/ozone/?lang=en" />
+              </label>
+              <label class="dir-config-field">
+                <span>📡 TuneIn Listing URL</span>
+                <input type="url" id="dirUrlTunein" placeholder="https://tunein.com/radio/OZONEfm-s354557/" />
+              </label>
+              <label class="dir-config-field">
+                <span>🎧 RadioExpert Listing URL</span>
+                <input type="url" id="dirUrlRadioexpert" placeholder="https://www.radioexpert.net/ozonefm-online-radio-c%C3%A2mpina/" />
+              </label>
+              <label class="dir-config-field">
+                <span>🌐 Radio-Browser API Query URL</span>
+                <input type="url" id="dirUrlRadiobrowser" placeholder="https://de1.api.radio-browser.info/json/stations/byname/ozone" />
+              </label>
+              <label class="dir-config-field">
+                <span>📱 Simple Radio (Streema) URL</span>
+                <input type="url" id="dirUrlStreema" placeholder="https://streema.com/radios/OZONEfm" />
+              </label>
+            </div>
+            <div class="dir-config-actions">
+              <span id="dirConfigStatus" class="dir-config-status"></span>
+              <button type="button" id="cancelDirConfigBtn" class="btn">Cancel</button>
+              <button type="button" id="saveDirConfigBtn" class="btn btn-primary">Save &amp; Sync</button>
+            </div>
+          </div>
+
+          <div class="panel-body" style="display:flex;flex-direction:column;gap:16px">
+            <!-- Summary KPI Strip -->
+            <div class="dir-kpi-grid" id="dirSummaryGrid">
+              <div class="dir-kpi-card">
+                <div class="dir-kpi-label">❤️ Total Likes &amp; Favorites</div>
+                <div class="dir-kpi-value" id="dirKpiLikes">—</div>
+                <div class="dir-kpi-sub" id="dirKpiLikesSub">OnlineRadioBox + TuneIn + Radio-Browser</div>
+              </div>
+              <div class="dir-kpi-card">
+                <div class="dir-kpi-label">👥 Directory Audience</div>
+                <div class="dir-kpi-value" id="dirKpiAudience">—</div>
+                <div class="dir-kpi-sub" id="dirKpiAudienceSub">RadioExpert 7d unique • ORB live</div>
+              </div>
+              <div class="dir-kpi-card">
+                <div class="dir-kpi-label">📡 Icecast Directory Traffic (7d)</div>
+                <div class="dir-kpi-value" id="dirKpiIcecast">—</div>
+                <div class="dir-kpi-sub" id="dirKpiIcecastSub">Real human sessions from directory apps</div>
+              </div>
+              <div class="dir-kpi-card">
+                <div class="dir-kpi-label">✅ Listing Health</div>
+                <div class="dir-kpi-value" id="dirKpiHealth">—</div>
+                <div class="dir-kpi-sub" id="dirKpiHealthSub">Directories reachable &amp; verified</div>
+              </div>
+            </div>
+
+            <!-- Directory Cards Grid -->
+            <div class="dir-cards-grid" id="directoriesGrid">
+              <div class="empty-state">Loading radio directory status...</div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- VIEW 8: Bots & Probes -->
       <div class="nav-view" data-view="bots">
     <!-- Dedicated Bot, Scraper & Probe Activity Card -->
     <section class="panel" id="botsPanel" aria-label="Detected bots and stream rippers panel">
@@ -1657,6 +1761,22 @@
           <div class="mobile-sheet-item-content">
             <div class="mobile-sheet-item-title">Players &amp; Platforms</div>
             <div class="mobile-sheet-item-sub">Media players, iOS, Android &amp; web</div>
+          </div>
+        </button>
+
+        <button type="button" class="mobile-sheet-item" data-nav="directories">
+          <div class="mobile-sheet-item-icon green">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="2"></circle>
+              <path d="M16.24 7.76a6 6 0 0 1 0 8.49"></path>
+              <path d="M7.76 16.24a6 6 0 0 1 0-8.49"></path>
+              <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+              <path d="M4.93 19.07a10 10 0 0 1 0-14.14"></path>
+            </svg>
+          </div>
+          <div class="mobile-sheet-item-content">
+            <div class="mobile-sheet-item-title">Radio Directories</div>
+            <div class="mobile-sheet-item-sub">OnlineRadioBox, TuneIn &amp; RadioExpert</div>
           </div>
         </button>
 
@@ -1968,6 +2088,6 @@
   <div id="toastRegion" class="toast-region" aria-live="polite"></div>
 
   <script src="/world-map.js?v=29"></script>
-  <script src="/app.js?v=37"></script>
+  <script src="/app.js?v=38"></script>
 </body>
 </html>

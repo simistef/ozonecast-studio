@@ -197,6 +197,15 @@ GET /api/v1/bots?range=24h
 
 ---
 
+### 13. Radio Directories Status
+```text
+GET /api/v1/directories?refresh=0
+```
+- **`refresh`:** `1` to bypass the 15-minute cache and fetch live metrics immediately
+- **Returns:** `summary` (total likes/favorites, live/7d directory audience, 7d Icecast directory sessions, online count) and `directories[]` (Online Radio Box, TuneIn, RadioExpert, Radio-Browser, Streema with metrics, deltas, reviews/tracks/stream entries, and Icecast attribution).
+
+---
+
 ## Integration Examples
 
 ### `curl`
