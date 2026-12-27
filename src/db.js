@@ -276,8 +276,14 @@ const DEFAULT_CONFIG = {
     onlineradiobox: 'https://onlineradiobox.com/ro/ozone/?lang=en',
     tunein: 'https://tunein.com/radio/OZONEfm-s354557/',
     radioexpert: 'https://www.radioexpert.net/ozonefm-online-radio-c%C3%A2mpina/',
-    radiobrowser: 'https://de1.api.radio-browser.info/json/stations/byname/ozone',
+    mytuner: 'https://mytuner-radio.com/radio/ozonefm-518950/',
+    radioromania: 'https://www.radio-romania.com/ozonefm',
+    liveonlineradio: 'https://liveonlineradio.net/ozonefm',
+    fmbox: 'https://fmbox.net/ro/ozonefm',
+    radiofm: 'https://appradiofm.com/radio/ozonefm-campina-prahova-ro-ecj23',
+    radioorgro: 'https://radio.org.ro/ozonefm/',
     streema: 'https://streema.com/radios/OZONEfm',
+    radiobrowser: 'https://de1.api.radio-browser.info/json/stations/byname/ozone',
   },
 };
 
@@ -7490,6 +7496,12 @@ function getDirectoryIcecastAttribution(sourceMode = 'live') {
     onlineradiobox: emptyBucket(),
     tunein: emptyBucket(),
     radioexpert: emptyBucket(),
+    mytuner: emptyBucket(),
+    radioromania: emptyBucket(),
+    liveonlineradio: emptyBucket(),
+    fmbox: emptyBucket(),
+    radiofm: emptyBucket(),
+    radioorgro: emptyBucket(),
     radiobrowser: emptyBucket(),
     streema: emptyBucket(),
     otherDirectories: emptyBucket(),
@@ -7535,6 +7547,18 @@ function getDirectoryIcecastAttribution(sourceMode = 'live') {
         targetKey = 'tunein';
       } else if (ua.includes('simpleradio') || ua.includes('streema') || pl.includes('simple radio')) {
         targetKey = 'streema';
+      } else if (ua.includes('mytuner') || ua.includes('my tuner') || pl.includes('mytuner')) {
+        targetKey = 'mytuner';
+      } else if (ua.includes('radiofm') || ua.includes('appradiofm') || pl.includes('radiofm')) {
+        targetKey = 'radiofm';
+      } else if (ua.includes('fmbox') || pl.includes('fmbox')) {
+        targetKey = 'fmbox';
+      } else if (ua.includes('radio.org.ro') || pl.includes('radio.org.ro')) {
+        targetKey = 'radioorgro';
+      } else if (ua.includes('liveonlineradio') || pl.includes('liveonlineradio')) {
+        targetKey = 'liveonlineradio';
+      } else if (ua.includes('radio-romania') || pl.includes('radio-romania')) {
+        targetKey = 'radioromania';
       } else if (ua.includes('onlineradiobox') || pl.includes('onlineradiobox')) {
         targetKey = 'onlineradiobox';
       } else if (ua.includes('radioexpert') || pl.includes('radioexpert')) {

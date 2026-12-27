@@ -7518,6 +7518,70 @@
           <div class="dir-metric-val dir-metric-val-sm">${escapeHtml(entriesLabel)}</div>
         </div>
       `;
+    } else if (dir.id === 'mytuner') {
+      tilesHtml = `
+        <div class="dir-metric-tile">
+          <div class="dir-metric-label">👍 Likes</div>
+          <div class="dir-metric-val">${m.likes !== null && m.likes !== undefined ? m.likes : '—'} ${formatDirDeltaPill(d.likes)}</div>
+        </div>
+        <div class="dir-metric-tile">
+          <div class="dir-metric-label">⭐ Rating</div>
+          <div class="dir-metric-val">${m.rating !== null && m.rating !== undefined ? `${Number(m.rating).toFixed(1)} / 5` : '—'}</div>
+        </div>
+        <div class="dir-metric-tile">
+          <div class="dir-metric-label">🗳️ Votes</div>
+          <div class="dir-metric-val">${m.reviewsCount !== null && m.reviewsCount !== undefined ? m.reviewsCount : '—'}</div>
+        </div>
+        <div class="dir-metric-tile">
+          <div class="dir-metric-label">👎 Dislikes</div>
+          <div class="dir-metric-val">${det.dislikes !== null && det.dislikes !== undefined ? det.dislikes : 0}</div>
+        </div>
+      `;
+    } else if (dir.id === 'radioromania') {
+      tilesHtml = `
+        <div class="dir-metric-tile">
+          <div class="dir-metric-label">⭐ Rating</div>
+          <div class="dir-metric-val">${m.rating !== null && m.rating !== undefined ? `${Number(m.rating).toFixed(1)} / 5` : '—'}</div>
+        </div>
+        <div class="dir-metric-tile">
+          <div class="dir-metric-label">🗳️ Votes</div>
+          <div class="dir-metric-val">${m.reviewsCount !== null && m.reviewsCount !== undefined ? m.reviewsCount : '—'} ${formatDirDeltaPill(d.reviewsCount)}</div>
+        </div>
+        <div class="dir-metric-tile">
+          <div class="dir-metric-label">📅 Sessions (7d)</div>
+          <div class="dir-metric-val">${ic.sessions7d || 0}</div>
+        </div>
+      `;
+    } else if (dir.id === 'liveonlineradio') {
+      tilesHtml = `
+        <div class="dir-metric-tile">
+          <div class="dir-metric-label">👍 Likes</div>
+          <div class="dir-metric-val">${m.likes !== null && m.likes !== undefined ? m.likes : 0} ${formatDirDeltaPill(d.likes)}</div>
+        </div>
+        <div class="dir-metric-tile">
+          <div class="dir-metric-label">👎 Dislikes</div>
+          <div class="dir-metric-val">${det.dislikes !== null && det.dislikes !== undefined ? det.dislikes : 0}</div>
+        </div>
+        <div class="dir-metric-tile">
+          <div class="dir-metric-label">📅 Sessions (7d)</div>
+          <div class="dir-metric-val">${ic.sessions7d || 0}</div>
+        </div>
+      `;
+    } else if (dir.id === 'fmbox' || dir.id === 'radiofm' || dir.id === 'radioorgro') {
+      tilesHtml = `
+        <div class="dir-metric-tile">
+          <div class="dir-metric-label">🟢 Live (Icecast)</div>
+          <div class="dir-metric-val">${ic.live || 0}</div>
+        </div>
+        <div class="dir-metric-tile">
+          <div class="dir-metric-label">📅 Sessions (7d)</div>
+          <div class="dir-metric-val">${ic.sessions7d || 0}</div>
+        </div>
+        <div class="dir-metric-tile">
+          <div class="dir-metric-label">⏱️ Listen Time (7d)</div>
+          <div class="dir-metric-val dir-metric-val-sm">${formatDurationHuman(ic.totalSeconds7d || 0)}</div>
+        </div>
+      `;
     } else {
       // Streema / Simple Radio
       tilesHtml = `
@@ -7686,6 +7750,12 @@
     setVal('dirUrlOrb', urls.onlineradiobox);
     setVal('dirUrlTunein', urls.tunein);
     setVal('dirUrlRadioexpert', urls.radioexpert);
+    setVal('dirUrlMytuner', urls.mytuner);
+    setVal('dirUrlRadioromania', urls.radioromania);
+    setVal('dirUrlLiveonlineradio', urls.liveonlineradio);
+    setVal('dirUrlFmbox', urls.fmbox);
+    setVal('dirUrlRadiofm', urls.radiofm);
+    setVal('dirUrlRadioorgro', urls.radioorgro);
     setVal('dirUrlRadiobrowser', urls.radiobrowser);
     setVal('dirUrlStreema', urls.streema);
 
@@ -7799,6 +7869,12 @@
         onlineradiobox: document.getElementById('dirUrlOrb')?.value.trim() || '',
         tunein: document.getElementById('dirUrlTunein')?.value.trim() || '',
         radioexpert: document.getElementById('dirUrlRadioexpert')?.value.trim() || '',
+        mytuner: document.getElementById('dirUrlMytuner')?.value.trim() || '',
+        radioromania: document.getElementById('dirUrlRadioromania')?.value.trim() || '',
+        liveonlineradio: document.getElementById('dirUrlLiveonlineradio')?.value.trim() || '',
+        fmbox: document.getElementById('dirUrlFmbox')?.value.trim() || '',
+        radiofm: document.getElementById('dirUrlRadiofm')?.value.trim() || '',
+        radioorgro: document.getElementById('dirUrlRadioorgro')?.value.trim() || '',
         radiobrowser: document.getElementById('dirUrlRadiobrowser')?.value.trim() || '',
         streema: document.getElementById('dirUrlStreema')?.value.trim() || '',
       };
