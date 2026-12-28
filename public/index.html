@@ -16,7 +16,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600;700&amp;display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/index.css?v=39" />
+  <link rel="stylesheet" href="/index.css?v=40" />
 </head>
 <body>
   <!-- Top Broadcast Telemetry Bar (Sticky) -->
@@ -1420,47 +1420,47 @@
             </div>
             <div class="dir-config-grid">
               <label class="dir-config-field">
-                <span>📻 Online Radio Box URL</span>
+                <span><img src="/logos/directories/onlineradiobox.png" alt="" class="dir-mini-logo" /> Online Radio Box URL</span>
                 <input type="url" id="dirUrlOrb" placeholder="https://onlineradiobox.com/ro/ozone/?lang=en" />
               </label>
               <label class="dir-config-field">
-                <span>📡 TuneIn Listing URL</span>
+                <span><img src="/logos/directories/tunein.png" alt="" class="dir-mini-logo" /> TuneIn Listing URL</span>
                 <input type="url" id="dirUrlTunein" placeholder="https://tunein.com/radio/OZONEfm-s354557/" />
               </label>
               <label class="dir-config-field">
-                <span>🎧 RadioExpert Listing URL</span>
+                <span><img src="/logos/directories/radioexpert.png" alt="" class="dir-mini-logo" /> RadioExpert Listing URL</span>
                 <input type="url" id="dirUrlRadioexpert" placeholder="https://www.radioexpert.net/ozonefm-online-radio-c%C3%A2mpina/" />
               </label>
               <label class="dir-config-field">
-                <span>🔴 myTuner Radio URL</span>
+                <span><img src="/logos/directories/mytuner.png" alt="" class="dir-mini-logo" /> myTuner Radio URL</span>
                 <input type="url" id="dirUrlMytuner" placeholder="https://mytuner-radio.com/radio/ozonefm-518950/" />
               </label>
               <label class="dir-config-field">
-                <span>🇷🇴 Radio Romania URL</span>
+                <span><img src="/logos/directories/radioromania.png" alt="" class="dir-mini-logo" /> Radio Romania URL</span>
                 <input type="url" id="dirUrlRadioromania" placeholder="https://www.radio-romania.com/ozonefm" />
               </label>
               <label class="dir-config-field">
-                <span>🟢 Live Online Radio URL</span>
+                <span><img src="/logos/directories/liveonlineradio.png" alt="" class="dir-mini-logo" /> Live Online Radio URL</span>
                 <input type="url" id="dirUrlLiveonlineradio" placeholder="https://liveonlineradio.net/ozonefm" />
               </label>
               <label class="dir-config-field">
-                <span>🟧 FMBox URL</span>
+                <span><img src="/logos/directories/fmbox.png" alt="" class="dir-mini-logo" /> FMBox URL</span>
                 <input type="url" id="dirUrlFmbox" placeholder="https://fmbox.net/ro/ozonefm" />
               </label>
               <label class="dir-config-field">
-                <span>📻 RadioFM URL</span>
+                <span><img src="/logos/directories/radiofm.png" alt="" class="dir-mini-logo" /> RadioFM URL</span>
                 <input type="url" id="dirUrlRadiofm" placeholder="https://appradiofm.com/radio/ozonefm-campina-prahova-ro-ecj23" />
               </label>
               <label class="dir-config-field">
-                <span>▶️ Radio.org.ro URL</span>
+                <span><img src="/logos/directories/radioorgro.png" alt="" class="dir-mini-logo" /> Radio.org.ro URL</span>
                 <input type="url" id="dirUrlRadioorgro" placeholder="https://radio.org.ro/ozonefm/" />
               </label>
               <label class="dir-config-field">
-                <span>📱 Simple Radio (Streema) URL</span>
+                <span><img src="/logos/directories/streema.png" alt="" class="dir-mini-logo" /> Simple Radio (Streema) URL</span>
                 <input type="url" id="dirUrlStreema" placeholder="https://streema.com/radios/OZONEfm" />
               </label>
               <label class="dir-config-field">
-                <span>🌐 Radio-Browser API Query URL</span>
+                <span><img src="/logos/directories/radiobrowser.png" alt="" class="dir-mini-logo" /> Radio-Browser API Query URL</span>
                 <input type="url" id="dirUrlRadiobrowser" placeholder="https://de1.api.radio-browser.info/json/stations/byname/ozone" />
               </label>
             </div>
@@ -1472,7 +1472,7 @@
             </div>
           </div>
 
-          <div class="panel-body" style="display:flex;flex-direction:column;gap:16px">
+          <div class="panel-body dir-panel-body">
             <!-- Summary KPI Strip -->
             <div class="dir-kpi-grid" id="dirSummaryGrid">
               <div class="dir-kpi-card">
@@ -1495,6 +1495,10 @@
                 <div class="dir-kpi-value" id="dirKpiHealth">—</div>
                 <div class="dir-kpi-sub" id="dirKpiHealthSub">Directories reachable &amp; verified</div>
               </div>
+            </div>
+
+            <div class="dir-section-divider">
+              <span>Station Directory Listings</span>
             </div>
 
             <!-- Directory Cards Grid -->
@@ -2113,6 +2117,6 @@
   <div id="toastRegion" class="toast-region" aria-live="polite"></div>
 
   <script src="/world-map.js?v=29"></script>
-  <script src="/app.js?v=42"></script>
+  <script src="/app.js?v=43"></script>
 </body>
 </html>

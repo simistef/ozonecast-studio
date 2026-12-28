@@ -5973,6 +5973,20 @@ button, input, select, textarea {
   color: var(--text-secondary);
 }
 
+.dir-config-field > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.dir-mini-logo {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+
 .dir-config-field input {
   width: 100%;
   padding: 8px 10px;
@@ -6002,20 +6016,28 @@ button, input, select, textarea {
   color: var(--text-secondary);
 }
 
+.dir-panel-body {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 18px;
+}
+
 .dir-kpi-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
+  gap: 14px;
 }
 
 .dir-kpi-card {
   background: var(--bg-elevated);
   border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 13px 15px;
+  border-radius: 12px;
+  padding: 14px 16px;
   display: flex;
   flex-direction: column;
   gap: 4px;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.14);
 }
 
 .dir-kpi-label {
@@ -6039,62 +6061,123 @@ button, input, select, textarea {
   color: var(--text-muted);
 }
 
+.dir-section-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 11.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+  margin: 2px 0 -2px;
+}
+
+.dir-section-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
 .dir-cards-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
+  gap: 20px;
 }
 
 .dir-card {
   background: var(--bg-elevated);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 15px 16px;
+  border: 1.5px solid var(--border);
+  border-top: 3px solid var(--dir-accent, var(--accent-cyan));
+  border-radius: 14px;
+  padding: 18px 18px 15px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  transition: border-color 0.15s ease;
+  gap: 14px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+  transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.dir-card:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.24);
 }
 
 .dir-card.warning {
   border-color: hsla(38, 92%, 55%, 0.45);
+  border-top-color: var(--accent-amber);
 }
 
 .dir-card.error {
   border-color: hsla(355, 84%, 60%, 0.45);
+  border-top-color: var(--accent-crimson);
 }
 
 .dir-card-head {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
 }
 
 .dir-card-title-wrap {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   min-width: 0;
 }
 
-.dir-card-icon {
-  font-size: 22px;
-  line-height: 1;
+.dir-card-logo-box {
+  width: 42px;
+  height: 42px;
+  border-radius: 10px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 5px;
   flex-shrink: 0;
+  overflow: hidden;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+}
+
+.dir-card-logo-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  border-radius: 5px;
+}
+
+.dir-card-icon-fallback {
+  font-size: 20px;
+  line-height: 1;
+}
+
+.dir-card-title-text {
+  min-width: 0;
 }
 
 .dir-card-name {
   margin: 0;
-  font-size: 15px;
+  font-size: 15.5px;
   font-weight: 700;
   color: var(--text-primary);
+  line-height: 1.25;
 }
 
 .dir-card-host {
   font-size: 11.5px;
   color: var(--text-muted);
   font-family: var(--font-mono);
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .dir-card-head-right {
@@ -6107,7 +6190,7 @@ button, input, select, textarea {
 .dir-status-pill {
   font-size: 11px;
   font-weight: 700;
-  padding: 3px 8px;
+  padding: 3px 9px;
   border-radius: 999px;
   white-space: nowrap;
 }
@@ -6141,8 +6224,8 @@ button, input, select, textarea {
   font-weight: 600;
   color: var(--accent-cyan);
   text-decoration: none;
-  padding: 3px 8px;
-  border-radius: 6px;
+  padding: 4px 9px;
+  border-radius: 7px;
   border: 1px solid var(--border);
   background: var(--bg-card);
   white-space: nowrap;
@@ -6155,14 +6238,14 @@ button, input, select, textarea {
 .dir-metrics-row {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
-  gap: 8px;
+  gap: 9px;
 }
 
 .dir-metric-tile {
   background: var(--bg-card);
   border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 9px 11px;
+  border-radius: 9px;
+  padding: 10px 12px;
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -6366,7 +6449,7 @@ button, input, select, textarea {
 
 .dir-icecast-strip {
   margin-top: auto;
-  padding-top: 10px;
+  padding-top: 11px;
   border-top: 1px dashed var(--border);
   display: flex;
   align-items: baseline;
@@ -6386,8 +6469,48 @@ button, input, select, textarea {
   font-weight: 700;
 }
 
+/* Light (Day) Theme Separation & Contrast */
+[data-theme="light"] .dir-panel-body {
+  background: #f3f6fa;
+}
+
+[data-theme="light"] .dir-kpi-card {
+  background: #ffffff;
+  border-color: #d6dde8;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.05);
+}
+
+[data-theme="light"] .dir-card {
+  background: #ffffff;
+  border-color: #cfd8e5;
+  box-shadow: 0 3px 12px rgba(15, 23, 42, 0.07);
+}
+
+[data-theme="light"] .dir-card:hover {
+  border-color: #b4c2d6;
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.11);
+}
+
+[data-theme="light"] .dir-card-logo-box {
+  background: #f8fafc;
+  border-color: #dbe3ee;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+}
+
+[data-theme="light"] .dir-metric-tile {
+  background: #f7f9fc;
+  border-color: #e2e8f0;
+}
+
+[data-theme="light"] .dir-details-box {
+  background: #f7f9fc;
+  border-color: #e2e8f0;
+}
+
 [data-theme="light"] .dir-open-link {
   color: hsl(204, 82%, 34%);
+  background: #f8fafc;
+  border-color: #cbd5e1;
 }
 
 [data-theme="light"] .dir-status-pill.online {
@@ -6426,6 +6549,9 @@ button, input, select, textarea {
   }
   .dir-kpi-grid {
     grid-template-columns: 1fr;
+  }
+  .dir-panel-body {
+    padding: 12px;
   }
 }
 

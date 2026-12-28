@@ -7709,12 +7709,31 @@
       ? `<strong>${ic.sessions7d}</strong> sessions (${ic.uniqueListeners7d} unique • ${formatDurationHuman(ic.totalSeconds7d || 0)}) in past 7d${ic.live > 0 ? ` • <span class="dir-ic-live">${ic.live} live now</span>` : ''}`
       : 'No direct app User-Agent sessions in past 7d (web players appear as browser traffic)';
 
+    const dirAccentMap = {
+      onlineradiobox: '#f26522',
+      tunein: '#14d8cc',
+      radioexpert: '#e53935',
+      mytuner: '#d32f2f',
+      radioromania: '#2563eb',
+      liveonlineradio: '#43a047',
+      fmbox: '#ef6c00',
+      radiofm: '#6366f1',
+      radioorgro: '#ec4899',
+      streema: '#0ea5e9',
+      radiobrowser: '#06b6d4',
+    };
+    const accentColor = dirAccentMap[dir.id] || '#38bdf8';
+    const logoSrc = `/logos/directories/${encodeURIComponent(dir.id)}.png`;
+
     return `
-      <article class="dir-card ${statusCls}">
+      <article class="dir-card ${statusCls}" style="--dir-accent: ${accentColor}">
         <div class="dir-card-head">
           <div class="dir-card-title-wrap">
-            <span class="dir-card-icon">${dir.icon || '📻'}</span>
-            <div>
+            <div class="dir-card-logo-box">
+              <img src="${logoSrc}" alt="${escapeHtml(dir.name)} logo" class="dir-card-logo-img" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display='inline'" />
+              <span class="dir-card-icon-fallback" style="display:none">${dir.icon || '📻'}</span>
+            </div>
+            <div class="dir-card-title-text">
               <h3 class="dir-card-name">${escapeHtml(dir.name)}</h3>
               <div class="dir-card-host">${escapeHtml((dir.url || '').replace(/^https?:\/\//i, '').split('/')[0] || 'Not configured')}</div>
             </div>
