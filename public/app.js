@@ -7567,7 +7567,29 @@
           <div class="dir-metric-val">${ic.sessions7d || 0}</div>
         </div>
       `;
-    } else if (dir.id === 'fmbox' || dir.id === 'radiofm' || dir.id === 'radioorgro') {
+    } else if (dir.id === 'radiofm') {
+      const playsFmt = det.playCount !== null && det.playCount !== undefined
+        ? Number(det.playCount).toLocaleString()
+        : '—';
+      tilesHtml = `
+        <div class="dir-metric-tile">
+          <div class="dir-metric-label">❤️ Favorites</div>
+          <div class="dir-metric-val">${m.likes !== null && m.likes !== undefined ? m.likes : '—'} ${formatDirDeltaPill(d.likes)}</div>
+        </div>
+        <div class="dir-metric-tile">
+          <div class="dir-metric-label">▶️ Total Plays</div>
+          <div class="dir-metric-val">${playsFmt}</div>
+        </div>
+        <div class="dir-metric-tile">
+          <div class="dir-metric-label">🎵 Genre</div>
+          <div class="dir-metric-val dir-metric-val-sm">${escapeHtml(det.genre || '—')}</div>
+        </div>
+        <div class="dir-metric-tile">
+          <div class="dir-metric-label">📅 Sessions (7d)</div>
+          <div class="dir-metric-val">${ic.sessions7d || 0}</div>
+        </div>
+      `;
+    } else if (dir.id === 'fmbox' || dir.id === 'radioorgro') {
       tilesHtml = `
         <div class="dir-metric-tile">
           <div class="dir-metric-label">🟢 Live (Icecast)</div>

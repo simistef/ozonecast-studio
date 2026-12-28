@@ -784,7 +784,7 @@ async function fetchFmBox(url) {
 
 /**
  * 10. RadioFM (appradiofm.com) parser
- * Extracts: Listing reachability & status
+ * Extracts: Favorites (st_fav_cnt), Total Plays (st_play_cnt), Genre & Stream URL on file
  */
 async function fetchRadioFm(url) {
   const fetchedAt = Date.now();
@@ -802,16 +802,68 @@ async function fetchRadioFm(url) {
   };
   if (!url) return { ...base, status: 'disabled', statusLabel: 'Disabled' };
   try {
-    const res = await fetchWithTimeout(url);
-    if (!res.ok) return { ...base, status: 'error', statusLabel: `HTTP ${res.status}`, error: `HTTP ${res.status}` };
-    const html = await res.text();
-    const hasStation = /ozonefm/i.test(html);
+    const slugId = url.match(/-([a-z0-9]{4,10})(?:\/)?(?:\?.*)?$/i)?.[1] || '';
+    let favCount = null;
+    let playCount = null;
+    let streamUrl = '';
+    let genre = '';
+    let hasStation = false;
+
+    // Prefer RadioFM's clean JSON station info endpoint when slug ID is present
+    if (slugId) {
+      try {
+        const apiRes = await fetchWithTimeout(`https://appradiofm.com/api/v2/rfm_station_info.php?st_id=${encodeURIComponent(slugId)}`);
+        if (apiRes.ok) {
+          const apiJson = await apiRes.json();
+          const d = apiJson?.data;
+          if (d && typeof d === 'object') {
+            hasStation = true;
+            favCount = parseIntSafe(d.st_fav_cnt);
+            playCount = parseIntSafe(d.st_play_cnt);
+            streamUrl = String(d.stream_link || '').replace(/\\\//g, '/');
+            genre = String(d.st_genre || '');
+          }
+        }
+      } catch (_) {}
+    }
+
+    // Fallback to HTML parsing if API didn't return data
+    if (!hasStation || favCount === null) {
+      const res = await fetchWithTimeout(encodeURI(decodeURI(url)));
+      if (!res.ok && !hasStation) {
+        return { ...base, status: 'error', statusLabel: `HTTP ${res.status}`, error: `HTTP ${res.status}` };
+      }
+      if (res.ok) {
+        const html = await res.text();
+        if (/ozonefm/i.test(html)) hasStation = true;
+        if (favCount === null) {
+          favCount = parseIntSafe(html.match(/st_fav_cnt\\?"\s*:\s*\\?"(\d+)\\?"/i)?.[1]);
+        }
+        if (playCount === null) {
+          playCount = parseIntSafe(html.match(/st_play_cnt\\?"\s*:\s*\\?"(\d+)\\?"/i)?.[1]);
+        }
+        if (!streamUrl) {
+          const sm = html.match(/stream_link\\?"\s*:\s*\\?"(https?:[^"\\]+(?:\\\/[^"\\]+)*)\\?"/i)?.[1];
+          if (sm) streamUrl = sm.replace(/\\\//g, '/');
+        }
+        if (!genre) {
+          genre = html.match(/st_genre\\?"\s*:\s*\\?"([^"\\]+)\\?"/i)?.[1] || '';
+        }
+      }
+    }
+
     return {
       ...base,
       status: hasStation ? 'online' : 'reachable',
       statusLabel: hasStation ? 'Online' : 'Listed',
+      metrics: {
+        ...base.metrics,
+        likes: favCount,
+      },
       details: {
-        note: 'RadioFM mobile & web directory listing verified active.',
+        playCount,
+        genre,
+        streamUrl,
       },
     };
   } catch (err) {
