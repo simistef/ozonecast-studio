@@ -7979,10 +7979,36 @@
     });
   }
 
+  async function fetchLiveQuick() {
+    try {
+      const resp = await fetch(`/api/live-quick?excludeBots=${graphsExcludeBots ? 1 : 0}`);
+      if (!resp.ok) return;
+      const data = await resp.json();
+      // Only paint quick snapshot if full dashboard payload hasn't already arrived
+      if (dashboardState && !dashboardState.quick) return;
+      dashboardState = data;
+      const statusBadge = document.getElementById('connectionStatusBadge');
+      const statusText = document.getElementById('connectionStatusText');
+      if (statusBadge && statusText && data.connection) {
+        statusBadge.className = 'status-badge ' + (data.connection.status === 'connected' ? 'live' : 'sim');
+        statusText.textContent = data.connection.status === 'connected'
+          ? `LIVE • ${data.connection.baseUrl?.replace(/^https?:\/\//, '') || 'Icecast'}`
+          : (data.connection.status || 'Connected');
+      }
+      renderLiveSidebar();
+      if (activeNavKey === 'listeners') {
+        const epEl = document.getElementById('tableEndpointLabel');
+        if (epEl && data.connection?.endpointUrl) epEl.textContent = data.connection.endpointUrl;
+        renderClientsTable();
+      }
+    } catch (_) {}
+  }
+
   // Initialize
   setupNavigation();
   setupInteractions();
   setupDirectoryControls();
+  fetchLiveQuick();
   fetchDashboard();
   restartFrontendTimer(10);
   // Preload directories quietly after initial render settles

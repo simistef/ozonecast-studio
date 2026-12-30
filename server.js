@@ -200,14 +200,35 @@ app.use((req, res, next) => {
   next();
 });
 
-// In-memory TTL cache for heavy SQLite analytical rollups (keeps live telemetry 100% real-time)
+// In-memory Stale-While-Revalidate (SWR) cache for heavy SQLite analytical rollups
+// Keeps live telemetry 100% real-time while preventing 10-30s cold-cache stalls on page open
 const analyticsCache = new Map();
+const analyticsRevalidating = new Set();
+const ANALYTICS_MAX_STALE_MS = 15 * 60 * 1000; // Serve stale immediately up to 15 min & refresh in background
 
 function getCachedAnalytics(key, ttlMs, computeFn) {
   const now = Date.now();
   const entry = analyticsCache.get(key);
-  if (entry && (now - entry.ts) < ttlMs) {
-    return entry.value;
+  if (entry) {
+    const age = now - entry.ts;
+    if (age < ttlMs) {
+      return entry.value;
+    }
+    if (age < ANALYTICS_MAX_STALE_MS) {
+      if (!analyticsRevalidating.has(key)) {
+        analyticsRevalidating.add(key);
+        setImmediate(() => {
+          try {
+            const fresh = computeFn();
+            analyticsCache.set(key, { ts: Date.now(), value: fresh });
+          } catch (_) {
+          } finally {
+            analyticsRevalidating.delete(key);
+          }
+        });
+      }
+      return entry.value;
+    }
   }
   const value = computeFn();
   analyticsCache.set(key, { ts: now, value });
@@ -220,6 +241,7 @@ function getCachedAnalytics(key, ttlMs, computeFn) {
 
 function invalidateAnalyticsCache() {
   analyticsCache.clear();
+  analyticsRevalidating.clear();
 }
 
 // Automatically clear analytics cache after any successful mutating API call
@@ -626,6 +648,107 @@ function schedulePoller() {
 }
 
 // API: Full Dashboard Telemetry Payload
+// Ultra-fast RAM-only live endpoint (< 5ms) so first page load paints live listeners & track immediately
+app.get('/api/live-quick', (req, res) => {
+  try {
+    const excludeBots = req.query.excludeBots !== '0' && req.query.excludeBots !== 'false';
+    const config = getConfig();
+    const ipAliases = getIpAliasesMap();
+    const adminIps = getAdminIpsSet();
+    const botUserAgents = getBotUserAgents();
+    const botIpsSet = getBotIpsSet();
+    const botAllowlistSet = getBotIpAllowlistSet();
+
+    const allListeners = (latestState.listeners || []).map(l => {
+      if (botAllowlistSet.has(l.ip)) {
+        return {
+          ...l,
+          isBot: false,
+          isManualBot: false,
+          ua: l.ua?.category === 'Bot / Ripper' ? { ...l.ua, category: 'Other Audio Client', isRipper: false } : l.ua,
+        };
+      }
+      const isCustomBot = botIpsSet.has(l.ip) || matchesCustomBotUa(l.userAgent, l.ua?.player, botUserAgents);
+      if (isCustomBot && !l.isBot) {
+        return {
+          ...l,
+          isBot: true,
+          isManualBot: true,
+          ua: { ...(l.ua || {}), category: 'Bot / Ripper', isRipper: true, isManualBot: true },
+        };
+      }
+      return l;
+    });
+    const nonAdminListeners = allListeners.filter(l => !l.isAdmin && !adminIps.has(l.ip));
+    const humanListeners = nonAdminListeners.filter(l => !l.isBot);
+    const botListeners = allListeners.filter(l => l.isBot);
+    const deduplicatedHuman = deduplicateListenersByDevice(humanListeners);
+    const liveChartPool = excludeBots ? deduplicatedHuman : deduplicateListenersByDevice(nonAdminListeners);
+    const breakdownsLive = computeBreakdowns(liveChartPool);
+
+    const listenersWithAliases = allListeners.map(l => ({
+      ...l,
+      friendlyName: ipAliases[l.ip]?.friendlyName || '',
+      notes: ipAliases[l.ip]?.notes || '',
+      sessionCount: l.sessionCount || 1,
+      visitCount: l.visitCount || 1,
+      activeDays: l.activeDays || 1,
+      totalDurationSeconds: l.connectedSeconds || 0,
+      longestSessionSeconds: l.connectedSeconds || 0,
+    }));
+
+    res.json({
+      ok: true,
+      quick: true,
+      timestamp: latestState.lastUpdatedTs,
+      excludeBots,
+      connection: {
+        activeSourceMode: latestState.activeSourceMode,
+        configuredMode: latestState.configuredMode,
+        status: latestState.connectionStatus,
+        error: latestState.lastConnectionError,
+        latencyMs: latestState.lastProbeLatencyMs,
+        endpointUrl: latestState.endpointUrl,
+        baseUrl: latestState.baseUrl,
+        mount: latestState.mount,
+        pollIntervalSec: config.pollIntervalSec,
+      },
+      stream: latestState.sourceMeta,
+      kpis: {
+        currentListeners: liveChartPool.length,
+        totalListenersRaw: allListeners.length,
+        humanListenersCount: deduplicatedHuman.length,
+        humanStreamsCount: humanListeners.length,
+        totalStreams: excludeBots ? humanListeners.length : nonAdminListeners.length,
+        botListenersCount: botListeners.length,
+        excludeBots,
+        reportedListeners: liveChartPool.length,
+        uniqueIps: breakdownsLive.uniqueIps,
+        duplicateConnections: Math.max(0, (excludeBots ? humanListeners.length : nonAdminListeners.length) - liveChartPool.length),
+        avgSessionDurationSec: breakdownsLive.avgSessionDurationSec,
+        medianSessionDurationSec: breakdownsLive.medianSessionDurationSec,
+        p90SessionDurationSec: breakdownsLive.p90SessionDurationSec,
+        longestSessionSec: breakdownsLive.longestSessionSec,
+        shortestSessionSec: breakdownsLive.shortestSessionSec,
+        totalActiveListeningHours: breakdownsLive.totalActiveListeningHours,
+        maxCapacity: latestState.sourceMeta.maxListeners || config.maxListenersCapacity || 500,
+      },
+      listeners: listenersWithAliases,
+      ipAliases,
+      breakdowns: {
+        countries: breakdownsLive.countries,
+        cities: breakdownsLive.cities,
+        players: breakdownsLive.players,
+        categories: breakdownsLive.categories,
+        platforms: breakdownsLive.platforms,
+        durationBuckets: breakdownsLive.durationBuckets,
+      },
+    });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
 app.get('/api/dashboard', async (req, res) => {
   try {
     if (latestState.lastUpdatedTs === 0) {

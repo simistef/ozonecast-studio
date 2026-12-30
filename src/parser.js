@@ -133,10 +133,26 @@ function extractOsAndDevice(ua, lower) {
   return { os, osDetail, deviceModel, formFactor };
 }
 
+const UA_PARSE_CACHE = new Map();
+const UA_PARSE_CACHE_MAX = 1500;
+
 /**
- * Parses an Icecast User-Agent string into structured + granular telemetry
+ * Parses an Icecast User-Agent string into structured + granular telemetry (memoized)
  */
 function parseUserAgent(uaRaw) {
+  const key = String(uaRaw || 'Unknown Client');
+  const cached = UA_PARSE_CACHE.get(key);
+  if (cached) return { ...cached };
+  const parsed = parseUserAgentUncached(key);
+  if (UA_PARSE_CACHE.size >= UA_PARSE_CACHE_MAX) {
+    const oldest = UA_PARSE_CACHE.keys().next().value;
+    if (oldest !== undefined) UA_PARSE_CACHE.delete(oldest);
+  }
+  UA_PARSE_CACHE.set(key, parsed);
+  return { ...parsed };
+}
+
+function parseUserAgentUncached(uaRaw) {
   const ua = String(uaRaw || 'Unknown Client').replace(/\s+/g, ' ').trim();
   const lower = ua.toLowerCase();
 

@@ -1207,6 +1207,7 @@ function getHistoricalBreakdowns(rangeMinutes = 1440, sourceMode = null, exclude
         AND LOWER(ls.user_agent) NOT LIKE '%axios%'
         AND ls.duration_seconds >= 15
       ))
+    ORDER BY ls.last_seen DESC
   `;
 
   const rawRows = db.prepare(query).all(since, since, sourceMode, sourceMode, excludeFlag);
@@ -1302,11 +1303,11 @@ function getHistoricalBreakdowns(rangeMinutes = 1440, sourceMode = null, exclude
     const osName = r.os || 'Other';
     osMap.set(osName, (osMap.get(osName) || 0) + 1);
 
-    // Map location pins
+    // Map location pins (cap to 300 most recent unique locations to keep dashboard payload fast)
     const latNum = Number(r.lat) || 0;
     const lonNum = Number(r.lon) || 0;
     const ccCode = r.country_code || 'UN';
-    if (!seenMapIps.has(r.ip) && (latNum !== 0 || lonNum !== 0 || (ccCode && ccCode !== 'UN' && ccCode !== 'XX'))) {
+    if (mapLocations.length < 300 && !seenMapIps.has(r.ip) && (latNum !== 0 || lonNum !== 0 || (ccCode && ccCode !== 'UN' && ccCode !== 'XX'))) {
       seenMapIps.add(r.ip);
       const isBot = r.category === 'Bot / Ripper';
       const hasCity = Boolean(
