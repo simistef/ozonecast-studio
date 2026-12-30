@@ -204,13 +204,14 @@
     }
 
     const h = listener.historySummary || {};
-    const sessionCount = Number(h.sessionCount ?? listener.sessionCount ?? 1);
+    const visitCount = Number(h.visitCount ?? listener.visitCount ?? h.sessionCount ?? listener.sessionCount ?? 1);
+    const activeDays = Number(h.activeDays ?? listener.activeDays ?? 1);
     const totalDuration = Number(h.totalDurationSeconds ?? listener.totalDurationSeconds ?? liveConnectedSeconds);
     const longestSession = Number(h.longestSessionSeconds ?? liveConnectedSeconds);
     const allTimeRank = h.allTimeRank ?? listener.allTimeRank ?? null;
     const firstSeen = Number(h.firstSeen ?? listener.firstSeen ?? 0);
 
-    // 3. Top Listener Rank Badges
+    // 3. Top Listener Rank Badges (requires >= 30m cumulative listening, computed server-side)
     if (allTimeRank && allTimeRank > 0) {
       if (allTimeRank === 1) {
         badges.push({
@@ -219,7 +220,7 @@
           label: '🌟 Top #1 Listener',
           shortLabel: '🌟 #1 Top',
           className: 'badge-top-1',
-          tooltip: `#1 Top Listener station-wide • Total listening: ${formatDurationHuman(totalDuration)} (${sessionCount} visits)`
+          tooltip: `#1 Top Listener station-wide • Total listening: ${formatDurationHuman(totalDuration)} (${visitCount} real visits across ${activeDays}d)`
         });
       } else if (allTimeRank <= 3) {
         badges.push({
@@ -228,7 +229,7 @@
           label: `⭐ Top 3 (#${allTimeRank})`,
           shortLabel: `⭐ Top #${allTimeRank}`,
           className: 'badge-top',
-          tooltip: `Top 3 Listener station-wide (Rank #${allTimeRank}) • Total: ${formatDurationHuman(totalDuration)}`
+          tooltip: `Top 3 Listener station-wide (Rank #${allTimeRank}) • Total: ${formatDurationHuman(totalDuration)} (${visitCount} visits • ${activeDays}d)`
         });
       } else if (allTimeRank <= 5) {
         badges.push({
@@ -237,7 +238,7 @@
           label: `⭐ Top 5 (#${allTimeRank})`,
           shortLabel: `⭐ Top 5`,
           className: 'badge-top',
-          tooltip: `Top 5 Listener station-wide (Rank #${allTimeRank}) • Total: ${formatDurationHuman(totalDuration)}`
+          tooltip: `Top 5 Listener station-wide (Rank #${allTimeRank}) • Total: ${formatDurationHuman(totalDuration)} (${visitCount} visits • ${activeDays}d)`
         });
       } else if (allTimeRank <= 10) {
         badges.push({
@@ -246,34 +247,35 @@
           label: `⭐ Top 10 (#${allTimeRank})`,
           shortLabel: `⭐ Top 10`,
           className: 'badge-top',
-          tooltip: `Top 10 Listener station-wide (Rank #${allTimeRank}) • Total: ${formatDurationHuman(totalDuration)}`
+          tooltip: `Top 10 Listener station-wide (Rank #${allTimeRank}) • Total: ${formatDurationHuman(totalDuration)} (${visitCount} visits • ${activeDays}d)`
         });
       }
     }
 
-    // 4. Frequency & Audience Retention Lifecycle Badges
+    // 4. Frequency & Audience Retention Lifecycle Badges (using coalesced real visits + distinct active days)
     const effectiveSec = Math.max(liveConnectedSeconds, listener.connectedSeconds || 0);
 
-    if (sessionCount >= 5) {
+    if (visitCount >= 5 && activeDays >= 3) {
       badges.push({
         id: 'frequent',
         type: 'frequent',
-        label: `🔄 Frequent (${sessionCount} visits)`,
-        shortLabel: `🔄 Frequent (${sessionCount}x)`,
+        label: `🔄 Frequent (${visitCount} visits • ${activeDays}d)`,
+        shortLabel: `🔄 Frequent (${visitCount}x)`,
         className: 'badge-frequent',
-        tooltip: `Frequent repeat listener • ${sessionCount} distinct listening sessions recorded`
+        tooltip: `Frequent habit listener • ${visitCount} real listening visits across ${activeDays} distinct days (rapid reconnects within 15m merged)`
       });
-    } else if (sessionCount >= 2) {
+    } else if (visitCount >= 2 || activeDays >= 2) {
+      const daysSuffix = activeDays >= 2 ? ` • ${activeDays}d` : '';
       badges.push({
         id: 'returning',
         type: 'returning',
-        label: `🔁 Returning (${sessionCount} visits)`,
-        shortLabel: `🔁 Returning (${sessionCount}x)`,
+        label: `🔁 Returning (${visitCount} visits${daysSuffix})`,
+        shortLabel: `🔁 Returning (${visitCount}x)`,
         className: 'badge-returning',
-        tooltip: `Returning listener attracted back to station • ${sessionCount} distinct sessions recorded`
+        tooltip: `Returning listener attracted back to station • ${visitCount} real visits across ${activeDays} ${activeDays === 1 ? 'day' : 'days'}`
       });
     } else {
-      // 1 session: evaluate whether Exploring (< 5m) or Attracted (>= 5m)
+      // 1st real visit: evaluate whether Exploring (< 5m) or Attracted (>= 5m)
       if (effectiveSec >= 300) {
         badges.push({
           id: 'attracted',
@@ -282,7 +284,7 @@
           label: `🎯 Attracted (${formatDurationNoSeconds(effectiveSec)})`,
           shortLabel: '🎯 Attracted',
           className: 'badge-attracted',
-          tooltip: `New listener attracted to station • Tuned in for ${formatDurationHuman(effectiveSec)} continuous listening on first visit`
+          tooltip: `New listener attracted to station • Tuned in for ${formatDurationHuman(effectiveSec)} on first real visit`
         });
       } else {
         badges.push({
@@ -307,7 +309,7 @@
     const isHeavyRecentListener = isRecentlyDiscovered && (
       totalDuration >= 3 * 3600 ||
       (totalDuration >= 2 * 3600 && avgDailyListeningSec >= 5400) ||
-      (sessionCount >= 2 && (totalDuration / sessionCount) >= 3600 && totalDuration >= 7200)
+      (visitCount >= 2 && (totalDuration / visitCount) >= 3600 && totalDuration >= 7200)
     );
     if (isHeavyRecentListener) {
       const daysLabel = daysSinceFirstSeen < 1
@@ -320,16 +322,14 @@
         label: '🔥 Rising Superfan',
         shortLabel: '🔥 Rising Fan',
         className: 'badge-rising',
-        tooltip: `Just discovered the station (${daysLabel}) & listening heavily • ${formatDurationHuman(totalDuration)} across ${sessionCount} ${sessionCount === 1 ? 'visit' : 'visits'}`
+        tooltip: `Just discovered the station (${daysLabel}) & listening heavily • ${formatDurationHuman(totalDuration)} across ${visitCount} ${visitCount === 1 ? 'visit' : 'visits'}`
       });
     }
 
-    // 5. Marathon Listening Badges (strictly above station average & >= 2h)
-    const stationAvgSec = Number(dashboardState?.kpis?.avgSessionDurationSec) || 600;
-    const effectiveLiveSec = Math.max(liveConnectedSeconds, listener.connectedSeconds || 0);
-    const marathonSec = Math.max(effectiveLiveSec, longestSession);
-    const marathonThreshold = Math.max(7200, stationAvgSec * 3);
-    if (marathonSec >= marathonThreshold) {
+    // 5. Marathon Listening Badge (fixed >= 2h single continuous visit — never flickers based on other live listeners)
+    const marathonSec = Math.max(effectiveSec, longestSession);
+    const MARATHON_THRESHOLD_SEC = 7200; // 2 hours
+    if (marathonSec >= MARATHON_THRESHOLD_SEC) {
       const hrs = (marathonSec / 3600).toFixed(1);
       badges.push({
         id: 'marathon',
@@ -337,20 +337,20 @@
         label: `⚡ Marathon (${hrs}h)`,
         shortLabel: `⚡ Marathon`,
         className: 'badge-marathon',
-        tooltip: `Marathon listener • ${formatDurationHuman(marathonSec)} session (well above station avg of ${formatDurationHuman(stationAvgSec)})`
+        tooltip: `Marathon listener • Longest continuous visit: ${formatDurationHuman(marathonSec)} (≥ 2h threshold)`
       });
     }
 
-    // 6. Superfan Badge (cumulative > 24 hours and well above average, if not #1 top)
-    if (totalDuration >= Math.max(86400, stationAvgSec * 20) && allTimeRank !== 1) {
-      const totHrs = (totalDuration / 3600).toFixed(0);
+    // 6. Superfan Badge (cumulative >= 24 hours across >= 3 distinct days, excluding #1 who already has Top #1)
+    if (totalDuration >= 86400 && activeDays >= 3 && allTimeRank !== 1) {
+      const totHrs = Math.floor(totalDuration / 3600);
       badges.push({
         id: 'superfan',
         type: 'superfan',
         label: `🏆 Superfan (${totHrs}h+)`,
         shortLabel: `🏆 Superfan`,
         className: 'badge-superfan',
-        tooltip: `Station Superfan • Accumulated over ${totHrs} hours of total listening time`
+        tooltip: `Station Superfan • ${totHrs}+ hours cumulative listening across ${activeDays} distinct days`
       });
     }
 

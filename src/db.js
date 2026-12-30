@@ -2587,57 +2587,134 @@ function getTopReturningListeners(limit = 5, sourceMode = 'live', sortBy = 'tota
 /**
  * Returns a summary of historical session statistics and all-time station loyalty ranks
  * for all human listeners in the specified source mode (merging IPs that share the same tag).
+ *
+ * Visit counting:
+ * - Excludes Station Admin ("Me"), flagged bot_ips, built-in bots, and custom bot_user_agents.
+ * - Coalesces rapid reconnects within 15 minutes into a single listening visit.
+ * - Ignores completed micro-drop visits (< 60s) when counting visits and active days.
+ * - Requires at least 30 minutes (1800s) cumulative listening to receive an allTimeRank.
  */
 function getListenersHistoricalSummary(sourceMode = 'live') {
   try {
     const tagGroups = getTagGroupsMap();
+    const customBotRules = getBotUserAgents();
     const rows = db.prepare(`
       SELECT
         ${LISTENER_IDENTITY_SQL} as identity_key,
-        GROUP_CONCAT(DISTINCT ls.ip) as all_ips,
-        COUNT(*) as session_count,
-        SUM(ls.duration_seconds) as total_duration_seconds,
-        MAX(ls.duration_seconds) as longest_session_seconds,
-        MIN(ls.first_seen) as first_seen,
-        MAX(ls.last_seen) as last_seen,
-        ROW_NUMBER() OVER (
-          ORDER BY SUM(ls.duration_seconds) DESC, COUNT(*) DESC
-        ) as all_time_rank
+        ls.ip,
+        ls.user_agent,
+        ls.player,
+        ls.first_seen,
+        ls.last_seen,
+        ls.duration_seconds,
+        ls.is_active
       FROM listener_sessions ls
       LEFT JOIN ip_aliases ia ON ls.ip = ia.ip
       WHERE ls.source_mode = ?
         AND ls.ip NOT IN (${ADMIN_IP_SUBQUERY})
-        AND (
-          ls.category != 'Bot / Ripper'
-          AND ls.ip NOT IN (SELECT ip FROM bot_ips)
-          AND LOWER(ls.user_agent) NOT LIKE '%bot%'
-          AND LOWER(ls.user_agent) NOT LIKE '%onlineradiobox%'
-          AND LOWER(ls.user_agent) NOT LIKE '%crawler%'
-          AND LOWER(ls.user_agent) NOT LIKE '%spider%'
-          AND LOWER(ls.user_agent) NOT LIKE '%streamripper%'
-        )
-      GROUP BY ${LISTENER_IDENTITY_SQL}
+        AND ls.category != 'Bot / Ripper'
+        AND ls.ip NOT IN (SELECT ip FROM bot_ips)
+      ORDER BY ls.first_seen ASC
     `).all(sourceMode);
 
-    const map = {};
-    for (const r of rows) {
-      const isTagged = String(r.identity_key || '').startsWith('tag:');
-      const tagIps = isTagged ? (tagGroups[r.identity_key]?.ips || []) : [];
-      const rowIps = String(r.all_ips || '').split(',').map(s => s.trim()).filter(Boolean);
-      const allIps = Array.from(new Set([...rowIps, ...tagIps]));
+    const COALESCE_GAP_MS = 15 * 60 * 1000; // 15 min reconnect window
+    const MIN_REAL_VISIT_SEC = 60;          // Ignore < 60s completed micro-drops
+    const MIN_RANK_DURATION_SEC = 1800;     // 30m minimum for Top # all-time rank
 
-      const summary = {
-        identityKey: r.identity_key,
+    const byIdentity = new Map();
+    for (const r of rows) {
+      const p = parseUserAgent(r.user_agent);
+      if (p.isRipper || p.category === 'Bot / Ripper') continue;
+      if (matchesCustomBotUa(r.user_agent, p.player || r.player, customBotRules)) continue;
+
+      const key = r.identity_key;
+      let acc = byIdentity.get(key);
+      if (!acc) {
+        acc = {
+          identityKey: key,
+          ips: new Set(),
+          sessions: [],
+          totalDurationSeconds: 0,
+          firstSeen: Number(r.first_seen) || 0,
+          lastSeen: Number(r.last_seen) || 0,
+        };
+        byIdentity.set(key, acc);
+      }
+      acc.ips.add(r.ip);
+      const dur = Math.max(0, Number(r.duration_seconds) || 0);
+      const fs = Number(r.first_seen) || 0;
+      const lsTs = Number(r.last_seen) || fs;
+      acc.totalDurationSeconds += dur;
+      if (fs > 0 && (acc.firstSeen === 0 || fs < acc.firstSeen)) acc.firstSeen = fs;
+      if (lsTs > acc.lastSeen) acc.lastSeen = lsTs;
+      acc.sessions.push({ firstSeen: fs, lastSeen: lsTs, dur, isActive: Number(r.is_active) === 1 });
+    }
+
+    const entries = [];
+    for (const acc of byIdentity.values()) {
+      // Coalesce sessions separated by <= 15m into unified listening visits
+      const visits = [];
+      for (const s of acc.sessions) {
+        const lastVisit = visits[visits.length - 1];
+        if (lastVisit && (s.firstSeen - lastVisit.endTs) <= COALESCE_GAP_MS) {
+          lastVisit.endTs = Math.max(lastVisit.endTs, s.lastSeen);
+          lastVisit.dur += s.dur;
+          if (s.isActive) lastVisit.isActive = true;
+        } else {
+          visits.push({
+            startTs: s.firstSeen,
+            endTs: s.lastSeen,
+            dur: s.dur,
+            isActive: s.isActive,
+          });
+        }
+      }
+
+      const meaningfulVisits = visits.filter(v => v.isActive || v.dur >= MIN_REAL_VISIT_SEC);
+      const visitCount = Math.max(1, meaningfulVisits.length);
+
+      const dayKeys = new Set();
+      for (const v of meaningfulVisits) {
+        if (v.startTs > 0) {
+          const d = new Date(v.startTs);
+          const dayKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+          dayKeys.add(dayKey);
+        }
+      }
+      const activeDays = Math.max(1, dayKeys.size);
+      const longestSessionSeconds = visits.reduce((mx, v) => Math.max(mx, v.dur), 0);
+
+      const isTagged = String(acc.identityKey || '').startsWith('tag:');
+      const tagIps = isTagged ? (tagGroups[acc.identityKey]?.ips || []) : [];
+      const allIps = Array.from(new Set([...acc.ips, ...tagIps]));
+
+      entries.push({
+        identityKey: acc.identityKey,
         ips: allIps,
         ipCount: allIps.length,
-        sessionCount: Number(r.session_count) || 1,
-        totalDurationSeconds: Number(r.total_duration_seconds) || 0,
-        longestSessionSeconds: Number(r.longest_session_seconds) || 0,
-        firstSeen: Number(r.first_seen) || 0,
-        lastSeen: Number(r.last_seen) || 0,
-        allTimeRank: Number(r.all_time_rank) || null,
-      };
-      for (const ip of allIps) {
+        sessionCount: visitCount,
+        visitCount,
+        rawSessionCount: acc.sessions.length,
+        activeDays,
+        totalDurationSeconds: acc.totalDurationSeconds,
+        longestSessionSeconds,
+        firstSeen: acc.firstSeen,
+        lastSeen: acc.lastSeen,
+        allTimeRank: null,
+      });
+    }
+
+    // Rank listeners with >= 30m cumulative listening time
+    const rankable = entries
+      .filter(e => e.totalDurationSeconds >= MIN_RANK_DURATION_SEC)
+      .sort((a, b) => (b.totalDurationSeconds - a.totalDurationSeconds) || (b.visitCount - a.visitCount));
+    rankable.forEach((e, idx) => {
+      e.allTimeRank = idx + 1;
+    });
+
+    const map = {};
+    for (const summary of entries) {
+      for (const ip of summary.ips) {
         map[ip] = summary;
       }
     }
