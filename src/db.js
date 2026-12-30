@@ -21,6 +21,12 @@ function openDatabaseWithFallback() {
         instance.exec('PRAGMA journal_mode = DELETE;');
       }
       instance.exec('PRAGMA synchronous = NORMAL;');
+      try {
+        instance.exec('PRAGMA cache_size = -32000;'); // 32 MB page cache
+        instance.exec('PRAGMA temp_store = MEMORY;');
+        instance.exec('PRAGMA mmap_size = 134217728;'); // 128 MB memory-mapped reads
+        instance.exec('PRAGMA busy_timeout = 5000;');
+      } catch (_) {}
       console.log(`SQLite initialized at ${dbPath}`);
       return instance;
     } catch (err) {
@@ -52,6 +58,7 @@ db.exec(`
     human_unique_ips INTEGER DEFAULT NULL
   );
   CREATE INDEX IF NOT EXISTS idx_snapshots_ts ON snapshots(ts);
+  CREATE INDEX IF NOT EXISTS idx_snapshots_mode_ts ON snapshots(source_mode, ts);
 
   CREATE TABLE IF NOT EXISTS listener_sessions (
     session_key TEXT PRIMARY KEY,
@@ -76,6 +83,10 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_sessions_ip ON listener_sessions(ip);
   CREATE INDEX IF NOT EXISTS idx_sessions_last_seen ON listener_sessions(last_seen);
   CREATE INDEX IF NOT EXISTS idx_sessions_active ON listener_sessions(is_active);
+  CREATE INDEX IF NOT EXISTS idx_sessions_mode_last_seen ON listener_sessions(source_mode, last_seen);
+  CREATE INDEX IF NOT EXISTS idx_sessions_mode_active ON listener_sessions(source_mode, is_active);
+  CREATE INDEX IF NOT EXISTS idx_sessions_mode_cat_seen ON listener_sessions(source_mode, category, last_seen);
+  CREATE INDEX IF NOT EXISTS idx_sessions_mode_ip ON listener_sessions(source_mode, ip);
 
   CREATE TABLE IF NOT EXISTS events_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -90,6 +101,7 @@ db.exec(`
     mount TEXT DEFAULT '/listen'
   );
   CREATE INDEX IF NOT EXISTS idx_events_ts ON events_log(ts DESC);
+  CREATE INDEX IF NOT EXISTS idx_events_type_ts ON events_log(event_type, ts DESC);
 
   CREATE TABLE IF NOT EXISTS ip_aliases (
     ip TEXT PRIMARY KEY,

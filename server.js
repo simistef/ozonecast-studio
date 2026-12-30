@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const https = require('node:https');
 const crypto = require('node:crypto');
+const zlib = require('node:zlib');
 const { execFileSync } = require('node:child_process');
 const express = require('express');
 const {
@@ -172,14 +173,78 @@ app.use((req, res, next) => {
 });
 
 app.use(express.json({ limit: '5mb' }));
+
+// Built-in gzip compression for JSON API responses >= 1 KB (zero extra npm deps)
+app.use((req, res, next) => {
+  const acceptEnc = String(req.headers['accept-encoding'] || '');
+  if (!acceptEnc.includes('gzip')) return next();
+
+  const origJson = res.json.bind(res);
+  res.json = function compressedJson(body) {
+    if (res.headersSent) return origJson(body);
+    try {
+      const jsonStr = JSON.stringify(body);
+      if (jsonStr.length < 1024) {
+        return origJson(body);
+      }
+      const gz = zlib.gzipSync(Buffer.from(jsonStr, 'utf8'), { level: 4 });
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Vary', 'Accept-Encoding');
+      res.setHeader('Content-Length', String(gz.length));
+      return res.end(gz);
+    } catch (_) {
+      return origJson(body);
+    }
+  };
+  next();
+});
+
+// In-memory TTL cache for heavy SQLite analytical rollups (keeps live telemetry 100% real-time)
+const analyticsCache = new Map();
+
+function getCachedAnalytics(key, ttlMs, computeFn) {
+  const now = Date.now();
+  const entry = analyticsCache.get(key);
+  if (entry && (now - entry.ts) < ttlMs) {
+    return entry.value;
+  }
+  const value = computeFn();
+  analyticsCache.set(key, { ts: now, value });
+  if (analyticsCache.size > 120) {
+    const oldestKey = analyticsCache.keys().next().value;
+    if (oldestKey !== undefined) analyticsCache.delete(oldestKey);
+  }
+  return value;
+}
+
+function invalidateAnalyticsCache() {
+  analyticsCache.clear();
+}
+
+// Automatically clear analytics cache after any successful mutating API call
+app.use((req, res, next) => {
+  if (req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH' || req.method === 'DELETE') {
+    res.on('finish', () => {
+      if (res.statusCode < 400 && req.path !== '/api/test-connection' && req.path !== '/api/poll') {
+        invalidateAnalyticsCache();
+      }
+    });
+  }
+  next();
+});
+
 app.use(express.static(path.join(__dirname, 'public'), {
   etag: true,
   lastModified: true,
   setHeaders: (res, filePath) => {
-    if (filePath.endsWith('.html') || filePath.endsWith('.js') || filePath.endsWith('.css')) {
+    if (filePath.endsWith('.html')) {
       res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.setHeader('Pragma', 'no-cache');
       res.setHeader('Expires', '0');
+    } else if (filePath.endsWith('.js') || filePath.endsWith('.css') || filePath.endsWith('.png') || filePath.endsWith('.svg')) {
+      // Versioned via ?v=N query params in index.html — safe to cache in browser
+      res.setHeader('Cache-Control', 'public, max-age=86400');
     }
   },
 }));
@@ -570,7 +635,11 @@ app.get('/api/dashboard', async (req, res) => {
     const excludeBots = req.query.excludeBots !== '0' && req.query.excludeBots !== 'false';
     const modeForHistory = latestState.activeSourceMode === 'imported' ? 'live' : latestState.activeSourceMode;
     const config = getConfig();
-    const tagRotationSuggestions = getTagRotationSuggestions(modeForHistory, false);
+    const tagRotationSuggestions = getCachedAnalytics(
+      `tagSugg:${modeForHistory}`,
+      60000,
+      () => getTagRotationSuggestions(modeForHistory, false)
+    );
     const ipAliases = getIpAliasesMap();
     const adminIps = getAdminIpsSet();
     const botUserAgents = getBotUserAgents();
@@ -609,10 +678,26 @@ app.get('/api/dashboard', async (req, res) => {
 
     // Dashboard charts, distributions, map pins, and time-of-day profiles honor the global excludeBots toggle (default ON)
     const breakdownsLive = computeBreakdowns(liveChartPool);
-    const breakdowns24h = getHistoricalBreakdowns(1440, modeForHistory, excludeBots);
-    const breakdowns7d = getHistoricalBreakdowns(10080, modeForHistory, excludeBots);
-    const breakdownsAll = getHistoricalBreakdowns(0, modeForHistory, excludeBots);
-    const stats24h = getAggregatedStats(modeForHistory, excludeBots);
+    const breakdowns24h = getCachedAnalytics(
+      `bd:1440:${modeForHistory}:${excludeBots}`,
+      45000,
+      () => getHistoricalBreakdowns(1440, modeForHistory, excludeBots)
+    );
+    const breakdowns7d = getCachedAnalytics(
+      `bd:10080:${modeForHistory}:${excludeBots}`,
+      60000,
+      () => getHistoricalBreakdowns(10080, modeForHistory, excludeBots)
+    );
+    const breakdownsAll = getCachedAnalytics(
+      `bd:0:${modeForHistory}:${excludeBots}`,
+      120000,
+      () => getHistoricalBreakdowns(0, modeForHistory, excludeBots)
+    );
+    const stats24h = getCachedAnalytics(
+      `stats24h:${modeForHistory}:${excludeBots}`,
+      30000,
+      () => getAggregatedStats(modeForHistory, excludeBots)
+    );
 
     breakdowns24h.peak = stats24h.peak24h;
     breakdowns24h.peakTs = stats24h.peak24hTs;
@@ -663,28 +748,68 @@ app.get('/api/dashboard', async (req, res) => {
       all: breakdownsAll,
     };
 
-    const history = getHistoricalSeries(rangeMinutes, modeForHistory, excludeBots);
-    const trackChanges = getHistoricalTrackChanges(rangeMinutes, modeForHistory);
-    const timeOfDay = getTimeOfDayProfile(modeForHistory, excludeBots);
+    const history = getCachedAnalytics(
+      `hist:${rangeMinutes}:${modeForHistory}:${excludeBots}`,
+      20000,
+      () => getHistoricalSeries(rangeMinutes, modeForHistory, excludeBots)
+    );
+    const trackChanges = getCachedAnalytics(
+      `tracks:${rangeMinutes}:${modeForHistory}`,
+      20000,
+      () => getHistoricalTrackChanges(rangeMinutes, modeForHistory)
+    );
+    const timeOfDay = getCachedAnalytics(
+      `tod:${modeForHistory}:${excludeBots}`,
+      60000,
+      () => getTimeOfDayProfile(modeForHistory, excludeBots)
+    );
     const returningSortBy = req.query.returningSortBy || config.returningSortBy || 'total_time';
-    const topReturningListeners = getTopReturningListeners(5, modeForHistory, returningSortBy);
+    const topReturningListeners = getCachedAnalytics(
+      `topRet:${modeForHistory}:${returningSortBy}`,
+      60000,
+      () => getTopReturningListeners(5, modeForHistory, returningSortBy)
+    );
     const habitRangeMinutes = Math.max(0, parseInt(req.query.habitRangeMinutes, 10) || 0);
     const habitSortBy = req.query.habitSortBy === 'sessions' ? 'sessions' : 'total_time';
-    const topListenerHabits = getTopListenerHabitSummary(10, modeForHistory, {
-      sortBy: habitSortBy,
-      rangeMinutes: habitRangeMinutes,
-    });
+    const topListenerHabits = getCachedAnalytics(
+      `habits:${modeForHistory}:${habitSortBy}:${habitRangeMinutes}`,
+      60000,
+      () => getTopListenerHabitSummary(10, modeForHistory, {
+        sortBy: habitSortBy,
+        rangeMinutes: habitRangeMinutes,
+      })
+    );
     const overviewRangeMinutes = parseInt(req.query.overviewRangeMinutes, 10) === 10080 ? 10080 : 1440;
-    const overviewRotation = getOverviewRotationIntelligence(overviewRangeMinutes, modeForHistory, excludeBots);
+    const overviewRotation = getCachedAnalytics(
+      `ovRot:${overviewRangeMinutes}:${modeForHistory}:${excludeBots}`,
+      45000,
+      () => getOverviewRotationIntelligence(overviewRangeMinutes, modeForHistory, excludeBots)
+    );
     const rawOriginRange = req.query.originRangeMinutes !== undefined ? parseInt(req.query.originRangeMinutes, 10) : 10080;
     const originRangeMinutes = [0, 1440, 10080].includes(rawOriginRange) ? rawOriginRange : 10080;
-    const originRotation = getOriginRotationIntelligence(originRangeMinutes, modeForHistory, excludeBots);
+    const originRotation = getCachedAnalytics(
+      `orgRot:${originRangeMinutes}:${modeForHistory}:${excludeBots}`,
+      60000,
+      () => getOriginRotationIntelligence(originRangeMinutes, modeForHistory, excludeBots)
+    );
     const rawPlayersRange = req.query.playersRangeMinutes !== undefined ? parseInt(req.query.playersRangeMinutes, 10) : 10080;
     const playersRangeMinutes = [0, 1440, 10080].includes(rawPlayersRange) ? rawPlayersRange : 10080;
-    const playerIntelligence = getPlayerGranularIntelligence(playersRangeMinutes, modeForHistory, excludeBots);
+    const playerIntelligence = getCachedAnalytics(
+      `plrInt:${playersRangeMinutes}:${modeForHistory}:${excludeBots}`,
+      60000,
+      () => getPlayerGranularIntelligence(playersRangeMinutes, modeForHistory, excludeBots)
+    );
 
-    // Collect bot activity for dedicated bottom bot card
-    const botActivity = getBotActivity(1440, modeForHistory);
+    // Collect bot activity for dedicated bottom bot card (clone cached list before merging live bots)
+    const cachedBotActivity = getCachedAnalytics(
+      `botAct:1440:${modeForHistory}`,
+      30000,
+      () => getBotActivity(1440, modeForHistory)
+    );
+    const botActivity = {
+      ...cachedBotActivity,
+      bots: (cachedBotActivity.bots || []).map(b => ({ ...b })),
+    };
     const activeBotIps = new Set(botListeners.map(b => b.ip));
     botActivity.activeCount = Math.max(botActivity.activeCount, botListeners.length);
     for (const b of botActivity.bots) {
@@ -745,10 +870,15 @@ app.get('/api/dashboard', async (req, res) => {
       maxSessionSec: Number(config.autoBotMaxSessionSec) || 45,
     };
 
-    const listenersSummary = getListenersHistoricalSummary(modeForHistory);
-
+    const listenersSummaryAll = getCachedAnalytics(
+      `listSum:${modeForHistory}`,
+      60000,
+      () => getListenersHistoricalSummary(modeForHistory)
+    );
+    const activeListenersSummary = {};
     const listenersWithAliases = allListeners.map(l => {
-      const h = listenersSummary[l.ip] || null;
+      const h = listenersSummaryAll[l.ip] || null;
+      if (h) activeListenersSummary[l.ip] = h;
       return {
         ...l,
         friendlyName: ipAliases[l.ip]?.friendlyName || '',
@@ -761,6 +891,12 @@ app.get('/api/dashboard', async (req, res) => {
         firstSeen: h?.firstSeen || 0,
       };
     });
+
+    const listenerRetention = getCachedAnalytics(
+      `retention:1440:${modeForHistory}`,
+      45000,
+      () => getNewListenerRetentionSummary(1440, modeForHistory)
+    );
 
     res.json({
       ok: true,
@@ -812,7 +948,7 @@ app.get('/api/dashboard', async (req, res) => {
         maxCapacity: latestState.sourceMeta.maxListeners || config.maxListenersCapacity || 500,
       },
       listeners: listenersWithAliases,
-      listenersSummary,
+      listenersSummary: activeListenersSummary,
       ipAliases,
       botActivity,
       botUserAgents,
@@ -834,7 +970,7 @@ app.get('/api/dashboard', async (req, res) => {
       originRotation,
       playerIntelligence,
       tagRotationSuggestions,
-      listenerRetention: getNewListenerRetentionSummary(1440, modeForHistory),
+      listenerRetention,
       history,
       trackChanges,
       recentEvents: stats24h.recentEvents,
@@ -2285,10 +2421,31 @@ try {
   console.error('HTTPS server error:', err.message);
 }
 
+function warmDefaultAnalyticsCache() {
+  try {
+    const mode = latestState.activeSourceMode === 'imported' ? 'live' : (latestState.activeSourceMode || 'live');
+    const cfg = getConfig();
+    const returningSortBy = cfg.returningSortBy || 'total_time';
+    getCachedAnalytics(`stats24h:${mode}:true`, 30000, () => getAggregatedStats(mode, true));
+    getCachedAnalytics(`bd:1440:${mode}:true`, 45000, () => getHistoricalBreakdowns(1440, mode, true));
+    getCachedAnalytics(`bd:10080:${mode}:true`, 60000, () => getHistoricalBreakdowns(10080, mode, true));
+    getCachedAnalytics(`bd:0:${mode}:true`, 120000, () => getHistoricalBreakdowns(0, mode, true));
+    getCachedAnalytics(`ovRot:1440:${mode}:true`, 45000, () => getOverviewRotationIntelligence(1440, mode, true));
+    getCachedAnalytics(`orgRot:10080:${mode}:true`, 60000, () => getOriginRotationIntelligence(10080, mode, true));
+    getCachedAnalytics(`plrInt:10080:${mode}:true`, 60000, () => getPlayerGranularIntelligence(10080, mode, true));
+    getCachedAnalytics(`tod:${mode}:true`, 60000, () => getTimeOfDayProfile(mode, true));
+    getCachedAnalytics(`topRet:${mode}:${returningSortBy}`, 60000, () => getTopReturningListeners(5, mode, returningSortBy));
+    getCachedAnalytics(`habits:${mode}:total_time:0`, 60000, () => getTopListenerHabitSummary(10, mode, { sortBy: 'total_time', rangeMinutes: 0 }));
+    getCachedAnalytics(`listSum:${mode}`, 60000, () => getListenersHistoricalSummary(mode));
+    getCachedAnalytics(`botAct:1440:${mode}`, 30000, () => getBotActivity(1440, mode));
+  } catch (_) {}
+}
+
 executePollCycle()
   .catch(err => console.error('Initial poll failed:', err.message))
   .finally(() => {
     schedulePoller();
+    setTimeout(warmDefaultAnalyticsCache, 500);
   });
 
 // Non-blocking background sync for Radio Directories (builds historical snapshot deltas)

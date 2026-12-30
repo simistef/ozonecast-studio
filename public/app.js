@@ -876,69 +876,77 @@
     if (globalBotWrap) globalBotWrap.classList.toggle('checked', graphsExcludeBots);
 
     updateScopeBadges();
-    const activeBreakdowns = getActiveBreakdowns() || breakdowns;
 
-    // 3. World Map & Geo Distribution
-    const svgEl = document.getElementById('worldMapSvg');
-    const tooltipEl = document.getElementById('mapTooltip');
-    if (window.OzoneWorldMap && svgEl) {
-      let mapLocations = [];
-      if (breakdownScopeMode === 'live') {
-        mapLocations = graphsExcludeBots
-          ? (listeners || []).filter(l => !l.isBot && !l.isAdmin)
-          : (listeners || []).filter(l => !l.isAdmin);
-      } else if (activeBreakdowns && activeBreakdowns.mapLocations) {
-        mapLocations = graphsExcludeBots
-          ? activeBreakdowns.mapLocations.filter(l => !l.isBot)
-          : activeBreakdowns.mapLocations;
-      } else {
-        mapLocations = [];
-      }
-      window.OzoneWorldMap.renderWorldMap(svgEl, tooltipEl, mapLocations, mapViewMode, ip => openIpInspector(ip));
-    }
-    renderGeoBreakdown(activeBreakdowns);
+    // Render only the currently visible tab (hidden tabs render immediately when selected)
+    renderActiveNavView(activeNavKey);
 
-    // 4. Historical Chart, Overview Rotation Command Center & Retention / Events
-    renderHistoryChart(history, dashboardState.trackChanges);
-    if (dashboardState.overviewRotation) {
-      renderOverviewRotationCommandCenter(dashboardState.overviewRotation);
-    }
-    if (dashboardState.originRotation) {
-      renderOriginRotationIntelligence(dashboardState.originRotation);
-    }
-    if (dashboardState.playerIntelligence) {
-      renderPlayerGranularIntelligence(dashboardState.playerIntelligence);
-    }
-    renderRetentionAndEvents(activeBreakdowns.durationBuckets, recentEvents);
-
-    // 4.5. Time-of-Day Profile, Connected Time Stats, Top 5 Returning & Top 10 Listener Habits
-    renderTimeOfDayAndConnectedStats(dashboardState.timeOfDay, kpis);
-    renderTopReturningListeners(dashboardState.topReturningListeners, kpis);
-    if (dashboardState.topListenerHabits) {
-      renderTopListenerHabits(dashboardState.topListenerHabits);
-    }
-    renderTagRotationSuggestions(dashboardState.tagRotationSuggestions || []);
-    if (dashboardState.listenerRetention) {
-      renderListenerRetention(dashboardState.listenerRetention);
-    }
-
-    // 4.75. Detractor Songs (Tune-Outs & Drop-Off Analytics)
-    renderDetractorSongs(activeBreakdowns.detractorSongs || dashboardState.detractorSongs, activeBreakdowns.detractorSummary || dashboardState.detractorSummary);
-
-    // 5. User-Agent / Player / OS Breakdowns
-    renderDistributionList('playersDistList', activeBreakdowns.players, 'amber');
-    renderDistributionList('categoriesDistList', activeBreakdowns.categories, 'cyan');
-    renderDistributionList('platformsDistList', activeBreakdowns.platforms, 'emerald');
-
-    // 6. Active Clients Table
-    document.getElementById('tableEndpointLabel').textContent = connection.endpointUrl;
-    renderClientsTable();
-
-    // 7. Detected Bots, Scrapers & Monitoring Probes Card
-    renderBotCard(dashboardState.botActivity);
-
-    // 8. Persistent Right Live Data Sidebar & Left Nav Badges
+    // Persistent Right Live Data Sidebar & Left Nav Badges (always live)
     renderLiveSidebar();
+  }
+
+  let activeNavKey = 'overview';
+
+  function renderActiveNavView(viewKey) {
+    if (!dashboardState) return;
+    const key = viewKey || activeNavKey || 'overview';
+    const { connection, kpis, listeners, breakdowns, history, recentEvents } = dashboardState;
+    const activeBreakdowns = getActiveBreakdowns() || breakdowns || {};
+
+    if (key === 'overview') {
+      renderHistoryChart(history, dashboardState.trackChanges);
+      if (dashboardState.overviewRotation) {
+        renderOverviewRotationCommandCenter(dashboardState.overviewRotation);
+      }
+      renderRetentionAndEvents(activeBreakdowns.durationBuckets, recentEvents);
+    } else if (key === 'origin') {
+      const svgEl = document.getElementById('worldMapSvg');
+      const tooltipEl = document.getElementById('mapTooltip');
+      if (window.OzoneWorldMap && svgEl) {
+        let mapLocations = [];
+        if (breakdownScopeMode === 'live') {
+          mapLocations = graphsExcludeBots
+            ? (listeners || []).filter(l => !l.isBot && !l.isAdmin)
+            : (listeners || []).filter(l => !l.isAdmin);
+        } else if (activeBreakdowns && activeBreakdowns.mapLocations) {
+          mapLocations = graphsExcludeBots
+            ? activeBreakdowns.mapLocations.filter(l => !l.isBot)
+            : activeBreakdowns.mapLocations;
+        }
+        window.OzoneWorldMap.renderWorldMap(svgEl, tooltipEl, mapLocations, mapViewMode, ip => openIpInspector(ip));
+      }
+      renderGeoBreakdown(activeBreakdowns);
+      if (dashboardState.originRotation) {
+        renderOriginRotationIntelligence(dashboardState.originRotation);
+      }
+    } else if (key === 'schedule') {
+      renderTimeOfDayAndConnectedStats(dashboardState.timeOfDay, kpis);
+    } else if (key === 'listeners') {
+      renderTopReturningListeners(dashboardState.topReturningListeners, kpis);
+      if (dashboardState.topListenerHabits) {
+        renderTopListenerHabits(dashboardState.topListenerHabits);
+      }
+      renderTagRotationSuggestions(dashboardState.tagRotationSuggestions || []);
+      if (dashboardState.listenerRetention) {
+        renderListenerRetention(dashboardState.listenerRetention);
+      }
+      const epEl = document.getElementById('tableEndpointLabel');
+      if (epEl && connection?.endpointUrl) epEl.textContent = connection.endpointUrl;
+      renderClientsTable();
+    } else if (key === 'detractors') {
+      renderDetractorSongs(
+        activeBreakdowns.detractorSongs || dashboardState.detractorSongs,
+        activeBreakdowns.detractorSummary || dashboardState.detractorSummary
+      );
+    } else if (key === 'players') {
+      if (dashboardState.playerIntelligence) {
+        renderPlayerGranularIntelligence(dashboardState.playerIntelligence);
+      }
+      renderDistributionList('playersDistList', activeBreakdowns.players, 'amber');
+      renderDistributionList('categoriesDistList', activeBreakdowns.categories, 'cyan');
+      renderDistributionList('platformsDistList', activeBreakdowns.platforms, 'emerald');
+    } else if (key === 'bots') {
+      renderBotCard(dashboardState.botActivity);
+    }
   }
 
   function renderLiveSidebar() {
@@ -7215,6 +7223,7 @@
 
   function setActiveNavView(viewKey) {
     const key = VIEW_META[viewKey] ? viewKey : 'overview';
+    activeNavKey = key;
 
     // Desktop sidebar rail items
     document.querySelectorAll('#sideNav .side-nav-item').forEach(btn => {
@@ -7257,17 +7266,12 @@
       loadDirectoriesStatus(false);
     }
 
-    // Re-render size-dependent canvases/charts after view becomes visible
+    // Render the newly visible tab immediately from cached dashboardState
     if (dashboardState) {
       requestAnimationFrame(() => {
-        if (key === 'overview') {
-          renderHistoryChart(dashboardState.history, dashboardState.trackChanges);
-        } else if (key === 'schedule') {
-          renderTimeOfDayAndConnectedStats(dashboardState.timeOfDay, dashboardState.kpis);
-        } else if (key === 'origin') {
-          if (window.worldMapInstance?.resize) {
-            window.worldMapInstance.resize();
-          }
+        renderActiveNavView(key);
+        if (key === 'origin' && window.worldMapInstance?.resize) {
+          window.worldMapInstance.resize();
         }
       });
     }
@@ -7981,6 +7985,6 @@
   setupDirectoryControls();
   fetchDashboard();
   restartFrontendTimer(10);
-  // Preload directories quietly in background so sidebar badge & tab are instant
-  setTimeout(() => loadDirectoriesStatus(false), 1500);
+  // Preload directories quietly after initial render settles
+  setTimeout(() => loadDirectoriesStatus(false), 4000);
 })();
